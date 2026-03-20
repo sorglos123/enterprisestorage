@@ -748,19 +748,19 @@
 
             {/* Performance */}
             <div style={cardStyle}>
-              <div style={hdr}>Performance</div>
+              <div style={hdr}>Performance ({portCount} port{portCount > 1 ? "s" : ""} per host)</div>
               {[
-                ["Latency", specA.perf.latencyUs, specB.perf.latencyUs, 300, true, "μs"],
-                ["Max IOPS", specA.perf.maxIOPS, specB.perf.maxIOPS, 10000000, false, ""],
-                ["Throughput", specA.perf.throughputGBs, specB.perf.throughputGBs, 50, false, " GB/s"],
-              ].map(([label, vA, vB, maxV, lower, unit]) => (
+                ["Latency",    specA.perf.latencyUs,                  specB.perf.latencyUs,                  300,      true,  "μs",   false],
+                ["Max IOPS",   specA.perf.maxIOPS * portCount,         specB.perf.maxIOPS * portCount,         10000000, false, "",     true],
+                ["Throughput", specA.perf.throughputGBs * portCount,   specB.perf.throughputGBs * portCount,   50,       false, " GB/s",true],
+              ].map(([label, vA, vB, maxV, lower, unit, scales]) => (
                 <div key={label} style={{ marginBottom: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
                     <span style={{ color: specA.color, fontWeight: 700 }}>{typeof vA === "number" && vA > 9999 ? fmtIOPS(vA) : vA}{unit}</span>
-                    <span style={{ color: "#94a3b8" }}>{label}</span>
+                    <span style={{ color: "#94a3b8" }}>{label}{scales && portCount > 1 ? <span style={{ color: "#475569", fontWeight: 400 }}> ×{portCount}</span> : null}</span>
                     <span style={{ color: specB.color, fontWeight: 700 }}>{typeof vB === "number" && vB > 9999 ? fmtIOPS(vB) : vB}{unit}</span>
                   </div>
-                  <CompareBar valueA={vA} valueB={vB} maxVal={maxV} lowerIsBetter={lower} colorA={specA.color} colorB={specB.color} />
+                  <CompareBar valueA={vA} valueB={vB} maxVal={maxV * portCount} lowerIsBetter={lower} colorA={specA.color} colorB={specB.color} />
                 </div>
               ))}
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginTop: 8 }}>
