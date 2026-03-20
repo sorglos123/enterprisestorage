@@ -111,7 +111,7 @@
       // AFA: green when both IOPS and latency are high; yellow when either is elevated (covers Virt, AI/ML)
       if (latency >= 70 || iops >= 70) archs.push({ name: "All-Flash Array (AFA)", fit: (latency >= 80 && iops >= 75) ? "green" : "yellow", key: "afa" });
       if (iops >= 50 && iops < 80)     archs.push({ name: "Hybrid Array",             fit: "yellow", key: "hybrid" });
-      if (concurrency >= 75 && capacity <= 60) archs.push({ name: "Hyperconverged (HCI)", fit: "green", key: "hci" });
+      if (concurrency >= 75 && capacity <= 60) archs.push({ name: "Hyperconverged (HCI)", fit: concurrency >= 85 ? "green" : "yellow", key: "hci" });
       if (capacity >= 80 && iops <= 35) archs.push({ name: "HDD-Based / JBOD",        fit: "green",  key: "hdd" });
       if (!archs.length) archs.push({ name: "Hybrid Array", fit: "yellow", key: "hybrid" });
 
@@ -595,7 +595,8 @@
     function TabImplementation({ workloads }) {
       const merged = useMemo(() => mergeParams(workloads), [workloads]);
       const recs   = useMemo(() => getRecommendations(merged), [merged]);
-      const defaultProto = recs.protocols[0]?.name?.toLowerCase().includes("fibre") ? "fc" : "iscsi";
+      const defaultProto = recs.protocols.some(p => p.name.toLowerCase().includes("nvme")) ? "nvmeof"
+        : recs.protocols.some(p => p.name.toLowerCase().includes("fibre")) ? "fc" : "iscsi";
       const [proto, setProto] = useState(defaultProto);
 
       // ── iSCSI state ──────────────────────────────────────────────────────────
@@ -621,11 +622,24 @@
       const [fcVSAN,        setFcVSAN]        = useState(100);
       const [fcMultipath,   setFcMultipath]   = useState(true);
 
+      // ── NVMe-oF state ──────────────────────────────────────────────────────
+      const [nvmeTransport,  setNvmeTransport]  = useState("tcp");
+      const [nvmeDistro,     setNvmeDistro]     = useState("rhel");
+      const [nvmeHostNQN,    setNvmeHostNQN]    = useState("nqn.YYYY-MM.org.example:host-xxxxxx");
+      const [nvmeTargetIP,   setNvmeTargetIP]   = useState("192.168.1.30");
+      const [nvmeTargetPort, setNvmeTargetPort] = useState("4420");
+      const [nvmeSubsysNQN,  setNvmeSubsysNQN]  = useState("nqn.2024-01.com.storage:subsys01");
+      const [nvmeMultipath,  setNvmeMultipath]  = useState(true);
+
+      // ── Shared state ────────────────────────────────────────────────────────
+      const [showTeardown, setShowTeardown] = useState(false);
+
       useEffect(() => {
         const now = new Date();
         const ym  = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`;
         const rand = Math.random().toString(36).slice(2,8);
         setIscsiIQN(`iqn.${ym}.com.example:host-${rand}`);
+        setNvmeHostNQN(`nqn.${ym}.org.example:host-${rand}`);
         const genWWPN = () => Array.from({length:8}, () => Math.floor(Math.random()*256).toString(16).padStart(2,"0")).join(":");
         setFcWWPNs([genWWPN(), genWWPN(), genWWPN(), genWWPN()]);
       }, []);
@@ -643,20 +657,43 @@
         const steps = [];
 
         steps.push({
-          title: `Step 1: Install Packages`,
+          title: `Step 1: Pre-Flight Checks`,
+          cmd: [
+            `# Verify kernel modules available:`,
+            `modinfo iscsi_tcp > /dev/null 2>&1 && echo "iscsi_tcp: OK" || echo "iscsi_tcp: MISSING"`,
+            `# Check network interface exists and is up:`,
+            `ip link show ${iscsiIface} 2>/dev/null | head -1 || echo "WARNING: ${iscsiIface} not found"`,
+            `ip addr show ${iscsiIface} 2>/dev/null | grep "inet " || echo "WARNING: no IP on ${iscsiIface}"`,
+            `# Check for existing iSCSI sessions:`,
+            `sudo iscsiadm -m session 2>/dev/null || echo "No existing iSCSI sessions"`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Install Packages`,
           cmd: isRHEL
             ? `sudo dnf install -y iscsi-initiator-utils${iscsiMultipath ? " device-mapper-multipath" : ""}`
             : `sudo apt-get update && sudo apt-get install -y open-iscsi${iscsiMultipath ? " multipath-tools" : ""}`
         });
 
         steps.push({
-          title: `Step 2: Enable & Start iSCSI Service`,
+          title: `Step ${steps.length + 1}: Enable & Start iSCSI Service`,
           cmd: `sudo systemctl enable --now iscsid`
         });
 
         steps.push({
-          title: `Step 3: Configure Initiator IQN`,
+          title: `Step ${steps.length + 1}: Configure Initiator IQN`,
           cmd: `echo "InitiatorName=${iscsiIQN}" | sudo tee /etc/iscsi/initiatorname.iscsi\nsudo systemctl restart iscsid`
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Bind iSCSI to Network Interface`,
+          cmd: [
+            `# Create iSCSI interface binding for dedicated storage network`,
+            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o new`,
+            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o update -n iface.net_ifacename -v ${iscsiIface}`,
+            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o update -n iface.ipaddress -v ${iscsiHostIP}`,
+          ].join("\n")
         });
 
         if (iscsiCHAP) {
@@ -715,53 +752,93 @@
           ].join("\n")
         });
 
+        if (showTeardown) {
+          steps.push({
+            title: `Teardown: Disconnect & Clean Up iSCSI`,
+            cmd: [
+              `# ── TEARDOWN: Remove iSCSI configuration ──`,
+              `# Logout from all sessions:`,
+              `sudo iscsiadm -m node --logoutall=all`,
+              `# Delete discovered targets:`,
+              `sudo iscsiadm -m node -T ${iscsiTargetIQN} -p ${iscsiPortalIP} -o delete`,
+              iscsiMultipath ? `# Stop multipath:` : null,
+              iscsiMultipath ? `sudo systemctl stop multipathd` : null,
+              `# Stop iSCSI service:`,
+              `sudo systemctl stop iscsid`,
+            ].filter(Boolean).join("\n")
+          });
+        }
+
         return steps;
-      }, [iscsiDistro, iscsiHostIP, iscsiIQN, iscsiPortalIP, iscsiPortal2IP,
-          iscsiTargetIQN, iscsiCHAP, iscsiCHAPUser, iscsiCHAPPass, iscsiMultipath]);
+      }, [iscsiDistro, iscsiIface, iscsiHostIP, iscsiIQN, iscsiPortalIP, iscsiPortal2IP,
+          iscsiTargetIQN, iscsiCHAP, iscsiCHAPUser, iscsiCHAPPass, iscsiMultipath, showTeardown]);
 
       // ── FC command generation ─────────────────────────────────────────────────
       const fcSteps = useMemo(() => {
+        // Marvell uses qla2xxx — inherited from QLogic acquisition (most common enterprise FC HBAs)
         const driverMap = { qlogic: "qla2xxx", emulex: "lpfc", marvell: "qla2xxx" };
         const driver = driverMap[fcHBAVendor];
         const ports = fcWWPNs.slice(0, fcNumPorts);
         const steps = [];
 
         steps.push({
-          title: `Step 1: Load HBA Driver`,
+          title: `Step 1: Pre-Flight Checks`,
+          cmd: [
+            `# Verify HBA hardware present:`,
+            `lspci | grep -i "fibre channel" || echo "WARNING: No FC HBA detected"`,
+            `# Check kernel module available:`,
+            `modinfo ${driver} > /dev/null 2>&1 && echo "${driver}: OK" || echo "${driver}: MISSING"`,
+            `# Check for existing FC hosts:`,
+            `ls /sys/class/fc_host/ 2>/dev/null || echo "No FC hosts found yet"`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Load HBA Driver`,
           cmd: [
             `sudo modprobe ${driver}`,
-            `sudo systemctl enable --now multipathd`,
             `# Verify driver loaded:`,
             `lsmod | grep ${driver}`,
           ].join("\n")
         });
 
         steps.push({
-          title: `Step 2: Discover Host WWPNs`,
-          cmd: ports.map((_, i) =>
-            `cat /sys/class/fc_host/host${i}/port_name`
-          ).join("\n") + `\n# Or use: systool -c fc_host -v | grep port_name`
+          title: `Step ${steps.length + 1}: Discover Host WWPNs`,
+          cmd: [
+            `# FC host numbers depend on PCI enumeration — discover them first:`,
+            `ls /sys/class/fc_host/`,
+            `for host in /sys/class/fc_host/host*; do`,
+            `  echo "$(basename $host): $(cat $host/port_name)"`,
+            `done`,
+          ].join("\n")
         });
 
         steps.push({
-          title: `Step 3: Scan Fabric for Targets`,
-          cmd: ports.map((_, i) =>
-            `echo "1" | sudo tee /sys/class/fc_host/host${i}/issue_lip`
-          ).join("\n") + `\nsleep 5  # wait for fabric re-login`
+          title: `Step ${steps.length + 1}: Scan Fabric for Targets`,
+          cmd: [
+            `# Issue LIP (Loop Initialization Primitive) on each FC port:`,
+            `for host in /sys/class/fc_host/host*; do`,
+            `  echo "1" | sudo tee $host/issue_lip`,
+            `done`,
+            `sleep 5  # wait for fabric re-login`,
+          ].join("\n")
         });
 
         steps.push({
-          title: `Step 4: Switch Zoning`,
+          title: `Step ${steps.length + 1}: Switch Zoning`,
           cmd: fcSwVendor === "brocade"
             ? generateBrocadeZoning(fcZonePrefix, ports, fcTargetWWPNs)
             : generateCiscoZoning(fcZonePrefix, ports, fcTargetWWPNs, fcVSAN)
         });
 
         steps.push({
-          title: `Step 5: Rescan Host for New LUNs`,
-          cmd: ports.map((_, i) =>
-            `echo "- - -" | sudo tee /sys/class/scsi_host/host${i}/scan`
-          ).join("\n")
+          title: `Step ${steps.length + 1}: Rescan Host for New LUNs`,
+          cmd: [
+            `# Rescan all SCSI hosts for new LUNs:`,
+            `for host in /sys/class/scsi_host/host*; do`,
+            `  echo "- - -" | sudo tee $host/scan`,
+            `done`,
+          ].join("\n")
         });
 
         if (fcMultipath) {
@@ -791,20 +868,167 @@
           ].join("\n")
         });
 
-        return steps;
-      }, [fcHBAVendor, fcNumPorts, fcWWPNs, fcSwVendor, fcZonePrefix, fcTargetWWPNs, fcVSAN, fcMultipath]);
+        if (showTeardown) {
+          steps.push({
+            title: `Teardown: Remove FC / Zoning`,
+            cmd: [
+              `# ── TEARDOWN: Remove FC configuration ──`,
+              `# Remove SCSI devices (flush before removing):`,
+              `for dev in /sys/block/sd*/device/delete; do`,
+              `  echo 1 | sudo tee $dev`,
+              `done`,
+              fcMultipath ? `# Flush multipath maps:` : null,
+              fcMultipath ? `sudo multipath -F` : null,
+              fcMultipath ? `sudo systemctl stop multipathd` : null,
+              `# Remove zone from switch (${fcSwVendor}):`,
+              fcSwVendor === "brocade"
+                ? `# On Brocade: cfgremove "cfg1", "${fcZonePrefix}_zone" && cfgsave`
+                : `# On Cisco MDS: no zone name ${fcZonePrefix}_zone vsan ${fcVSAN}`,
+            ].filter(Boolean).join("\n")
+          });
+        }
 
-      const activeSteps = proto === "iscsi" ? iscsiSteps : fcSteps;
+        return steps;
+      }, [fcHBAVendor, fcNumPorts, fcWWPNs, fcSwVendor, fcZonePrefix, fcTargetWWPNs, fcVSAN, fcMultipath, showTeardown]);
+
+      // ── NVMe-oF command generation ──────────────────────────────────────────
+      const nvmeSteps = useMemo(() => {
+        const isRHEL = nvmeDistro === "rhel";
+        const isTCP = nvmeTransport === "tcp";
+        const steps = [];
+
+        steps.push({
+          title: `Step 1: Pre-Flight Checks`,
+          cmd: [
+            `# Check kernel version (NVMe-oF requires 4.8+, TCP requires 5.0+):`,
+            `uname -r`,
+            `# Verify transport module available:`,
+            `modinfo ${isTCP ? "nvme-tcp" : "nvme-rdma"} > /dev/null 2>&1 && echo "${isTCP ? "nvme-tcp" : "nvme-rdma"}: OK" || echo "${isTCP ? "nvme-tcp" : "nvme-rdma"}: MISSING"`,
+            isTCP ? `# Check network connectivity to target:` : `# Check RDMA device availability:`,
+            isTCP ? `ping -c 1 -W 2 ${nvmeTargetIP} && echo "Target reachable" || echo "WARNING: Target unreachable"` : `rdma link show 2>/dev/null || echo "WARNING: No RDMA devices found"`,
+            `# Check for existing NVMe connections:`,
+            `sudo nvme list-subsys 2>/dev/null || echo "No existing NVMe subsystems"`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Install NVMe CLI & Tools`,
+          cmd: isRHEL
+            ? `sudo dnf install -y nvme-cli`
+            : `sudo apt-get update && sudo apt-get install -y nvme-cli`
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Load NVMe-oF Transport Module`,
+          cmd: [
+            `sudo modprobe ${isTCP ? "nvme-tcp" : "nvme-rdma"}`,
+            `# Persist across reboots:`,
+            `echo "${isTCP ? "nvme-tcp" : "nvme-rdma"}" | sudo tee /etc/modules-load.d/nvme-fabrics.conf`,
+            `# Verify:`,
+            `lsmod | grep nvme`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Configure Host NQN`,
+          cmd: [
+            `echo "${nvmeHostNQN}" | sudo tee /etc/nvme/hostnqn`,
+            `# Generate a unique Host ID if not already set:`,
+            `[ -f /etc/nvme/hostid ] || uuidgen | sudo tee /etc/nvme/hostid`,
+          ].join("\n")
+        });
+
+        if (nvmeMultipath) {
+          steps.push({
+            title: `Step ${steps.length + 1}: Enable Native NVMe Multipath`,
+            cmd: [
+              `# Enable in-kernel NVMe multipath (preferred over dm-multipath for NVMe):`,
+              `echo 'options nvme_core multipath=Y' | sudo tee /etc/modprobe.d/nvme.conf`,
+              `# Apply immediately:`,
+              `echo Y | sudo tee /sys/module/nvme_core/parameters/multipath`,
+            ].join("\n")
+          });
+        }
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Discover NVMe Subsystems`,
+          cmd: `sudo nvme discover -t ${nvmeTransport} -a ${nvmeTargetIP} -s ${nvmeTargetPort}`
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Connect to NVMe Subsystem`,
+          cmd: [
+            `sudo nvme connect -t ${nvmeTransport} -n ${nvmeSubsysNQN} -a ${nvmeTargetIP} -s ${nvmeTargetPort}`,
+            `# For persistent connections across reboots:`,
+            `# Add to /etc/nvme/discovery.conf:`,
+            `echo "-t ${nvmeTransport} -a ${nvmeTargetIP} -s ${nvmeTargetPort}" | sudo tee -a /etc/nvme/discovery.conf`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Verify`,
+          cmd: [
+            `sudo nvme list`,
+            `sudo nvme list-subsys`,
+            nvmeMultipath ? `# Check multipath topology:` : null,
+            nvmeMultipath ? `sudo nvme list-subsys | grep -A5 nvme` : null,
+            `lsblk`,
+          ].filter(Boolean).join("\n")
+        });
+
+        if (showTeardown) {
+          steps.push({
+            title: `Teardown: Disconnect NVMe-oF`,
+            cmd: [
+              `# ── TEARDOWN: Remove NVMe-oF connections ──`,
+              `# Disconnect from specific subsystem:`,
+              `sudo nvme disconnect -n ${nvmeSubsysNQN}`,
+              `# Or disconnect all:`,
+              `# sudo nvme disconnect-all`,
+              `# Remove persistent config:`,
+              `sudo sed -i '/${nvmeTargetIP}/d' /etc/nvme/discovery.conf 2>/dev/null`,
+              `# Unload transport module:`,
+              `sudo modprobe -r ${isTCP ? "nvme-tcp" : "nvme-rdma"}`,
+            ].join("\n")
+          });
+        }
+
+        return steps;
+      }, [nvmeDistro, nvmeTransport, nvmeHostNQN, nvmeTargetIP, nvmeTargetPort, nvmeSubsysNQN, nvmeMultipath, showTeardown]);
+
+      const activeSteps = proto === "nvmeof" ? nvmeSteps : proto === "fc" ? fcSteps : iscsiSteps;
       const copyAll = () => {
         const all = activeSteps.map(s => `# ${s.title}\n${s.cmd}`).join("\n\n");
         try { navigator.clipboard.writeText(all); } catch(e) {}
+      };
+      const downloadSh = () => {
+        const protoName = proto === "nvmeof" ? "NVMe-oF" : proto === "fc" ? "Fibre Channel" : "iSCSI";
+        const header = [
+          `#!/bin/bash`,
+          `set -euo pipefail`,
+          `# ${protoName} Setup Script`,
+          `# Generated by Enterprise Storage Visualizer`,
+          `# Date: ${new Date().toISOString().slice(0,10)}`,
+          `# WARNING: Review and adapt before running in production`,
+          ``,
+        ].join("\n");
+        const body = activeSteps.map(s =>
+          `echo ">>> ${s.title}"\n${s.cmd}`
+        ).join("\n\n");
+        const blob = new Blob([header + "\n" + body + "\n"], { type: "text/x-shellscript" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `setup-${proto}.sh`;
+        a.click();
+        URL.revokeObjectURL(url);
       };
 
       return (
         <div>
           {/* Protocol selector */}
           <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
-            {[["iscsi","iSCSI"],["fc","Fibre Channel (FC)"]].map(([k, label]) => (
+            {[["iscsi","iSCSI"],["fc","Fibre Channel (FC)"],["nvmeof","NVMe-oF"]].map(([k, label]) => (
               <button key={k} onClick={() => setProto(k)} style={proto === k ? btnSel : btnIdle}>{label}</button>
             ))}
           </div>
@@ -914,18 +1138,66 @@
                   </div>
                 </div>
               </>)}
+
+              {proto === "nvmeof" && (<>
+                {/* NVMe-oF Host */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Host Configuration</div>
+                  <label style={fieldLabel}>Linux Distro</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[["rhel","RHEL / Rocky"],["ubuntu","Ubuntu / Debian"]].map(([k, label]) => (
+                      <button key={k} onClick={() => setNvmeDistro(k)} style={{ ...(nvmeDistro===k ? btnSel : btnIdle), padding: "4px 10px", fontSize: 11, flex: 1 }}>{label}</button>
+                    ))}
+                  </div>
+                  <label style={fieldLabel}>Transport</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[["tcp","NVMe/TCP"],["rdma","NVMe/RDMA"]].map(([k, label]) => (
+                      <button key={k} onClick={() => setNvmeTransport(k)} style={{ ...(nvmeTransport===k ? btnSel : btnIdle), padding: "4px 10px", fontSize: 11, flex: 1 }}>{label}</button>
+                    ))}
+                  </div>
+                  <label style={fieldLabel}>Host NQN</label>
+                  <input style={inputStyle} value={nvmeHostNQN} onChange={e => setNvmeHostNQN(e.target.value)} />
+                </div>
+
+                {/* NVMe-oF Target */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Target / Subsystem</div>
+                  <label style={fieldLabel}>Target IP</label>
+                  <input style={inputStyle} value={nvmeTargetIP} onChange={e => setNvmeTargetIP(e.target.value)} placeholder="192.168.1.30" />
+                  <label style={fieldLabel}>Target Port</label>
+                  <input style={inputStyle} value={nvmeTargetPort} onChange={e => setNvmeTargetPort(e.target.value)} placeholder="4420" />
+                  <label style={fieldLabel}>Subsystem NQN</label>
+                  <input style={inputStyle} value={nvmeSubsysNQN} onChange={e => setNvmeSubsysNQN(e.target.value)} />
+                  <label style={{ ...fieldLabel, marginTop: 10 }}>Native NVMe Multipath</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {[[true,"On"],[false,"Off"]].map(([v, label]) => (
+                      <button key={label} onClick={() => setNvmeMultipath(v)} style={{ ...(nvmeMultipath===v ? btnSel : btnIdle), padding: "4px 12px", fontSize: 11 }}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+              </>)}
             </div>
 
             {/* Right: Generated commands */}
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                 <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>
-                  Generated Commands · Linux · {proto === "iscsi" ? "iSCSI" : "Fibre Channel"}
+                  Generated Commands · Linux · {proto === "nvmeof" ? "NVMe-oF" : proto === "iscsi" ? "iSCSI" : "Fibre Channel"}
                 </div>
-                <button onClick={copyAll}
-                  style={{ background: "#2563eb", border: "none", borderRadius: 8, color: "#fff", fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
-                  Copy All
-                </button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button onClick={() => setShowTeardown(!showTeardown)}
+                    style={{ ...(showTeardown ? { background: "#7f1d1d", border: "1px solid #dc2626", color: "#fca5a5" } : { background: "#334155", border: "1px solid #475569", color: "#cbd5e1" }), borderRadius: 8, fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
+                    {showTeardown ? "Hide" : "Show"} Teardown
+                  </button>
+                  <button onClick={copyAll}
+                    style={{ background: "#2563eb", border: "none", borderRadius: 8, color: "#fff", fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
+                    Copy All
+                  </button>
+                  <button onClick={downloadSh}
+                    style={{ background: "#334155", border: "1px solid #475569", borderRadius: 8, color: "#cbd5e1", fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
+                    Download .sh
+                  </button>
+                </div>
               </div>
               {activeSteps.map((s, i) => <StepBlock key={i} title={s.title} cmd={s.cmd} />)}
               <div style={{ color: "#475569", fontSize: 11, marginTop: 12, lineHeight: 1.5 }}>
