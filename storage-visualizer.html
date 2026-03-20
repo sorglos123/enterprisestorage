@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enterprise Storage Visualizer</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.js"></script>
+  <style>
+    body { background: #0f172a; margin: 0; }
+    input[type=range] { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+    const WORKLOADS = [
+      { id: "oltp",    name: "OLTP Database",       icon: "🗄️", desc: "SQL Server, Oracle, PostgreSQL",  defaults: { iops: 85, latency: 90, capacity: 40, readRatio: 70, concurrency: 75 } },
+      { id: "dw",      name: "Data Warehouse",       icon: "📊", desc: "Analytics, Reporting, BI",         defaults: { iops: 55, latency: 35, capacity: 85, readRatio: 85, concurrency: 40 } },
+      { id: "virt",    name: "Virtualization",        icon: "💻", desc: "VMware vSphere, Hyper-V",          defaults: { iops: 70, latency: 65, capacity: 65, readRatio: 65, concurrency: 85 } },
+      { id: "vdi",     name: "Virtual Desktops",      icon: "🖥️", desc: "Citrix, VMware Horizon",           defaults: { iops: 90, latency: 80, capacity: 50, readRatio: 75, concurrency: 95 } },
+      { id: "devbuild",name: "Dev / Build",           icon: "🔧", desc: "CI/CD, Compilation, Git",          defaults: { iops: 60, latency: 50, capacity: 35, readRatio: 55, concurrency: 55 } },
+      { id: "backup",  name: "Backup & Archive",      icon: "💾", desc: "Veeam, Commvault",                 defaults: { iops: 25, latency: 10, capacity: 95, readRatio: 20, concurrency: 30 } },
+      { id: "k8s",     name: "Containers / K8s",      icon: "🐳", desc: "Dynamic PVCs, microservices",      defaults: { iops: 65, latency: 60, capacity: 45, readRatio: 60, concurrency: 80 } },
+      { id: "fileobj", name: "File / Object",         icon: "📁", desc: "NAS, S3-compatible, media",        defaults: { iops: 30, latency: 20, capacity: 90, readRatio: 70, concurrency: 50 } },
+      { id: "aiml",    name: "AI / ML Training",      icon: "🤖", desc: "GPU clusters, model training",     defaults: { iops: 75, latency: 45, capacity: 80, readRatio: 90, concurrency: 60 } },
+      { id: "custom",  name: "Custom Workload",       icon: "⚙️", desc: "Define your own parameters",       defaults: { iops: 50, latency: 50, capacity: 50, readRatio: 50, concurrency: 50 } },
+    ];
+
+    const RAID_LEVELS = [
+      { id: "raid1",  name: "RAID 1",  writePenalty: 1, overhead: 50, rebuildRisk: "Low",      rebuildHours: { nvme: 0.5, ssd: 1, sas: 4,  sata: 8  } },
+      { id: "raid5",  name: "RAID 5",  writePenalty: 4, overhead: 25, rebuildRisk: "Medium",   rebuildHours: { nvme: 1,   ssd: 2, sas: 8,  sata: 18 } },
+      { id: "raid6",  name: "RAID 6",  writePenalty: 6, overhead: 33, rebuildRisk: "Low",      rebuildHours: { nvme: 1.5, ssd: 3, sas: 12, sata: 24 } },
+      { id: "raid10", name: "RAID 10", writePenalty: 2, overhead: 50, rebuildRisk: "Very Low", rebuildHours: { nvme: 0.5, ssd: 1, sas: 3,  sata: 6  } },
+      { id: "raid60", name: "RAID 60", writePenalty: 6, overhead: 30, rebuildRisk: "Very Low", rebuildHours: { nvme: 2,   ssd: 4, sas: 14, sata: 28 } },
+    ];
+
+    const VENDORS = {
+      afa: [
+        { name: "Pure Storage FlashArray//XL",  strength: "Lowest latency, evergreen hardware model",           fit: "green",  logo: "🟠" },
+        { name: "NetApp AFF A-Series",           strength: "ONTAP ecosystem, excellent data management",         fit: "green",  logo: "🔵" },
+        { name: "Dell PowerStore 9000T",         strength: "Unified block/file, AI-driven workload balancing",   fit: "green",  logo: "🔷" },
+        { name: "HPE Alletra 9000",              strength: "100% availability guarantee, cloud-connected",       fit: "yellow", logo: "🟢" },
+        { name: "IBM FlashSystem 9500",          strength: "Cyber resilience, inline compression",               fit: "yellow", logo: "🔵" },
+      ],
+      hybrid: [
+        { name: "NetApp FAS / ONTAP",  strength: "Mature tiering, SnapMirror DR",              fit: "green",  logo: "🔵" },
+        { name: "Dell PowerVault ME5", strength: "Cost-effective SAS/SSD hybrid",               fit: "green",  logo: "🔷" },
+        { name: "HPE MSA 2070",        strength: "Entry-level SAN, simple management",          fit: "yellow", logo: "🟢" },
+        { name: "IBM Storwize V7000",  strength: "Virtualisation layer, Easy Tier",             fit: "yellow", logo: "🔵" },
+      ],
+      hci: [
+        { name: "Nutanix AOS / AHV",  strength: "Best-in-class HCI, multi-cloud",              fit: "green",  logo: "🟣" },
+        { name: "VMware vSAN",         strength: "Native vSphere integration",                  fit: "green",  logo: "🟤" },
+        { name: "Dell VxRail",         strength: "Pre-integrated vSAN appliance",               fit: "yellow", logo: "🔷" },
+        { name: "HPE SimpliVity",      strength: "Built-in dedup + backup",                     fit: "yellow", logo: "🟢" },
+      ],
+      hdd: [
+        { name: "Quantum ActiveScale",      strength: "Object storage at scale",                fit: "green",  logo: "🔴" },
+        { name: "Western Digital OpenFlex", strength: "NVMe-oF disaggregated",                  fit: "yellow", logo: "⚫" },
+        { name: "Seagate Exos X JBOD",      strength: "Max density, low cost/TB",               fit: "green",  logo: "🟡" },
+      ],
+    };
+
+    const TCO_DATA = {
+      afa:    { capexPerTB: 3200, powerKW: 0.8, maintPct: 0.12, label: "All-Flash Array" },
+      hybrid: { capexPerTB: 1400, powerKW: 0.5, maintPct: 0.10, label: "Hybrid Array" },
+      hci:    { capexPerTB: 2200, powerKW: 0.7, maintPct: 0.14, label: "Hyperconverged" },
+      hdd:    { capexPerTB: 350,  powerKW: 0.3, maintPct: 0.08, label: "HDD / JBOD" },
+    };
+
+    const DISK_TYPES = [
+      { id: "nvme", label: "NVMe SSD" },
+      { id: "ssd",  label: "SAS/SATA SSD" },
+      { id: "sas",  label: "SAS HDD (15k)" },
+      { id: "sata", label: "SATA HDD (7.2k)" },
+    ];
+
+    const TABS = ["Workloads", "Vendors", "Risk & RAID", "TCO", "Implementation"];
+    const fitColor = { green: "#10b981", yellow: "#f59e0b", red: "#ef4444" };
+    const fitLabel = { green: "Best Fit", yellow: "Suitable", red: "Poor Fit" };
+
+    let nextId = 1;
+    const mkId = () => nextId++;
+
+    function getArchKey(p) {
+      if (p.latency >= 70 && p.iops >= 70) return "afa";
+      if (p.concurrency >= 75 && p.capacity <= 65) return "hci";
+      if (p.capacity >= 80 && p.iops <= 35) return "hdd";
+      return "hybrid";
+    }
+
+    function getRecommendations(p) {
+      const { iops, latency, capacity, readRatio, concurrency } = p;
+      const protocols = [];
+      // NVMe-oF: high latency sensitivity OR high IOPS (≥70 — covers AI/ML, AFA block, NVMe/FC)
+      if (latency >= 75 || iops >= 70) protocols.push({ name: "NVMe-oF",          fit: "green",  note: "Lowest latency, highest throughput" });
+      // FC: mission-critical IOPS threshold raised to ≥70 to avoid false hits on Dev/Build/DW
+      if (iops >= 70 || (concurrency >= 80 && iops >= 55)) protocols.push({ name: "Fibre Channel (FC)", fit: iops >= 70 ? "green" : "yellow", note: "Enterprise-grade, deterministic latency" });
+      if (iops >= 40) protocols.push({ name: "iSCSI",            fit: iops >= 70 ? "yellow" : "green", note: "IP-based SAN, cost-effective" });
+      if (readRatio >= 70 && concurrency <= 60) protocols.push({ name: "NFS / SMB", fit: "yellow", note: "File-based, good for shared access" });
+      if (capacity >= 80 && iops <= 40) protocols.push({ name: "S3 / Object",      fit: "green",  note: "Unstructured data at scale" });
+      if (!protocols.length) protocols.push({ name: "iSCSI", fit: "yellow", note: "Balanced general-purpose option" });
+
+      const archs = [];
+      // AFA: green when both IOPS and latency are high; yellow when either is elevated (covers Virt, AI/ML)
+      if (latency >= 70 || iops >= 70) archs.push({ name: "All-Flash Array (AFA)", fit: (latency >= 80 && iops >= 75) ? "green" : "yellow", key: "afa" });
+      if (iops >= 50 && iops < 80)     archs.push({ name: "Hybrid Array",             fit: "yellow", key: "hybrid" });
+      if (concurrency >= 75 && capacity <= 60) archs.push({ name: "Hyperconverged (HCI)", fit: "green", key: "hci" });
+      if (capacity >= 80 && iops <= 35) archs.push({ name: "HDD-Based / JBOD",        fit: "green",  key: "hdd" });
+      if (!archs.length) archs.push({ name: "Hybrid Array", fit: "yellow", key: "hybrid" });
+
+      const tiers = [];
+      if (latency >= 70 || iops >= 75) tiers.push({ name: "NVMe SSD",        fit: "green",  diskKey: "nvme" });
+      if (iops >= 45 && latency >= 40)  tiers.push({ name: "SAS/SATA SSD",   fit: iops >= 65 ? "yellow" : "green", diskKey: "ssd" });
+      if (iops >= 30 && capacity >= 50) tiers.push({ name: "SAS HDD (15k)",  fit: "yellow", diskKey: "sas" });
+      if (capacity >= 70 && iops <= 40) tiers.push({ name: "SATA HDD (7.2k)",fit: "green",  diskKey: "sata" });
+      if (!tiers.length) tiers.push({ name: "SAS/SATA SSD", fit: "yellow", diskKey: "ssd" });
+
+      let raidRec = "raid5";
+      if (latency >= 80 && iops >= 80) raidRec = "raid10";
+      else if (capacity >= 80 && iops <= 35) raidRec = "raid6";
+      else if (iops >= 60) raidRec = "raid10";
+      else if (capacity >= 60) raidRec = "raid5";
+
+      return { protocols, archs, tiers, raidRec };
+    }
+
+    function mergeParams(wls) {
+      if (!wls.length) return { iops: 0, latency: 0, capacity: 0, readRatio: 50, concurrency: 0 };
+      const n = wls.length;
+      return {
+        iops:        Math.min(100, Math.round(wls.reduce((s, w) => s + w.params.iops, 0) / n * (1 + (n - 1) * 0.15))),
+        latency:     Math.max(...wls.map(w => w.params.latency)),
+        // Single workload: raw value. Multi: average scaled up per added workload (additive capacity demand).
+        capacity:    Math.min(100, n === 1
+                       ? wls[0].params.capacity
+                       : Math.round(wls.reduce((s, w) => s + w.params.capacity, 0) / n * (1 + (n - 1) * 0.4))),
+        readRatio:   Math.round(wls.reduce((s, w) => s + w.params.readRatio, 0) / n),
+        concurrency: Math.min(100, Math.round(wls.reduce((s, w) => s + w.params.concurrency, 0) / n * (1 + (n - 1) * 0.1))),
+      };
+    }
+
+    function getConflicts(wls) {
+      const conflicts = [];
+      const has = id => wls.some(w => w.workloadId === id);
+      if (has("backup") && has("oltp")) conflicts.push("⚠️ Backup + OLTP on same array: backup windows may cause latency spikes. Consider storage tiering or separate controllers.");
+      if (has("vdi") && has("aiml"))    conflicts.push("⚠️ VDI boot storms + AI/ML sequential reads compete for bandwidth. NVMe-oF with QoS policies recommended.");
+      if (wls.length >= 3)              conflicts.push("ℹ️ 3+ workloads consolidated: ensure QoS / storage policies isolate latency-sensitive workloads.");
+      return conflicts;
+    }
+
+    // ── Shared UI ──────────────────────────────────────────────────────────────
+
+    function FitBadge({ fit }) {
+      return <span style={{ backgroundColor: fitColor[fit], fontSize: 11, padding: "2px 8px", borderRadius: 9999, color: "#fff", fontWeight: 600, whiteSpace: "nowrap" }}>{fitLabel[fit]}</span>;
+    }
+
+    function Slider({ label, value, onChange }) {
+      const c = value >= 70 ? "#10b981" : value >= 40 ? "#f59e0b" : "#6b7280";
+      return (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+            <span style={{ color: "#cbd5e1" }}>{label}</span>
+            <span style={{ fontWeight: 700, color: c }}>{value}</span>
+          </div>
+          <input type="range" min={0} max={100} value={value}
+            onChange={e => onChange(Number(e.target.value))}
+            style={{ accentColor: c, width: "100%" }} />
+        </div>
+      );
+    }
+
+    // ── Tab: Workloads ─────────────────────────────────────────────────────────
+
+    function WorkloadCard({ wl, onRemove, onParamChange }) {
+      const [open, setOpen] = useState(false);
+      const def = WORKLOADS.find(w => w.id === wl.workloadId);
+      return (
+        <div style={{ background: "#334155", border: "1px solid #475569", borderRadius: 12, marginBottom: 8, overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", cursor: "pointer" }} onClick={() => setOpen(o => !o)}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span>{def.icon}</span>
+              <div>
+                <div style={{ color: "#fff", fontSize: 12, fontWeight: 600 }}>{def.name}</div>
+                <div style={{ color: "#94a3b8", fontSize: 11 }}>IOPS:{wl.params.iops} LAT:{wl.params.latency} CAP:{wl.params.capacity}</div>
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ color: "#94a3b8", fontSize: 12 }}>{open ? "▲" : "▼"}</span>
+              <button onClick={e => { e.stopPropagation(); onRemove(); }} style={{ color: "#f87171", fontWeight: "bold", background: "none", border: "none", cursor: "pointer" }}>✕</button>
+            </div>
+          </div>
+          {open && (
+            <div style={{ borderTop: "1px solid #475569", padding: "8px 12px 12px" }}>
+              <Slider label="IOPS"               value={wl.params.iops}        onChange={v => onParamChange("iops", v)} />
+              <Slider label="Latency Sensitivity" value={wl.params.latency}     onChange={v => onParamChange("latency", v)} />
+              <Slider label="Capacity Need"       value={wl.params.capacity}    onChange={v => onParamChange("capacity", v)} />
+              <Slider label="Read Ratio %"        value={wl.params.readRatio}   onChange={v => onParamChange("readRatio", v)} />
+              <Slider label="Concurrency"         value={wl.params.concurrency} onChange={v => onParamChange("concurrency", v)} />
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function TabWorkloads({ workloads, setWorkloads }) {
+      const [adding, setAdding] = useState(false);
+      const merged   = useMemo(() => mergeParams(workloads), [workloads]);
+      const recs     = useMemo(() => getRecommendations(merged), [merged]);
+      const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+
+      const addWorkload = wl => { setWorkloads(prev => [...prev, { id: mkId(), workloadId: wl.id, params: { ...wl.defaults } }]); setAdding(false); };
+      const removeWorkload = id => setWorkloads(prev => prev.filter(w => w.id !== id));
+      const updateParam = (id, key, val) => setWorkloads(prev => prev.map(w => w.id === id ? { ...w, params: { ...w.params, [key]: val } } : w));
+
+      const stackColors  = ["#3b82f6", "#8b5cf6", "#06b6d4", "#10b981"];
+      const stackLayers  = [["💻","Application Layer"], ["🔌", recs.protocols[0]?.name || "Protocol"], ["🏗️", recs.archs[0]?.name || "Architecture"], ["💽", recs.tiers[0]?.name || "Disk"]];
+
+      return (
+        <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+          {/* Left */}
+          <div style={{ width: 280, flexShrink: 0 }}>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+                <span style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>Active Workloads</span>
+                {workloads.length < 4 && (
+                  <button onClick={() => setAdding(a => !a)}
+                    style={{ background: "#2563eb", color: "#fff", border: "none", borderRadius: 8, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                    + Add
+                  </button>
+                )}
+              </div>
+              {workloads.length === 0 && <div style={{ color: "#64748b", fontSize: 12, textAlign: "center", padding: "16px 0" }}>No workloads added yet.<br />Click + Add to start.</div>}
+              {workloads.map(wl => (
+                <WorkloadCard key={wl.id} wl={wl} onRemove={() => removeWorkload(wl.id)} onParamChange={(k, v) => updateParam(wl.id, k, v)} />
+              ))}
+              {adding && (
+                <div style={{ marginTop: 8 }}>
+                  <div style={{ color: "#94a3b8", fontSize: 12, marginBottom: 6 }}>Select workload to add:</div>
+                  {WORKLOADS.map(wl => (
+                    <button key={wl.id} onClick={() => addWorkload(wl)}
+                      disabled={workloads.some(w => w.workloadId === wl.id)}
+                      style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", padding: "6px 12px", borderRadius: 8, marginBottom: 4, fontSize: 12, fontWeight: 600, background: "#334155", color: "#cbd5e1", border: "1px solid #475569", cursor: "pointer", opacity: workloads.some(w => w.workloadId === wl.id) ? 0.3 : 1 }}>
+                      <span>{wl.icon}</span>{wl.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {workloads.length > 0 && (
+              <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>Consolidated Profile</div>
+                {[["IOPS", merged.iops], ["Latency", merged.latency], ["Capacity", merged.capacity], ["Read %", merged.readRatio], ["Concurrency", merged.concurrency]].map(([l, v]) => (
+                  <div key={l} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                    <span style={{ color: "#94a3b8", fontSize: 12 }}>{l}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ width: 80, height: 6, background: "#334155", borderRadius: 9999, overflow: "hidden" }}>
+                        <div style={{ height: "100%", width: `${v}%`, background: v >= 70 ? "#10b981" : v >= 40 ? "#f59e0b" : "#6b7280", borderRadius: 9999 }} />
+                      </div>
+                      <span style={{ color: "#fff", fontSize: 12, fontWeight: 700, width: 24, textAlign: "right" }}>{v}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Right */}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {workloads.length === 0 && (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: 200, color: "#64748b", fontSize: 14 }}>Add workloads on the left to see recommendations</div>
+            )}
+            {workloads.length > 0 && (
+              <>
+                {conflicts.map((c, i) => (
+                  <div key={i} style={{ background: "#451a03", border: "1px solid #92400e", color: "#fcd34d", borderRadius: 12, padding: "8px 16px", fontSize: 12, marginBottom: 8 }}>{c}</div>
+                ))}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+                  {[["Protocol", recs.protocols.slice(0,3)], ["Architecture", recs.archs.slice(0,3)], ["Disk Tiers", recs.tiers.slice(0,3)]].map(([title, items]) => (
+                    <div key={title} style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                      <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>{title}</div>
+                      {items.map((item, i) => (
+                        <div key={i} style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+                          <div style={{ color: "#fff", fontSize: 13, fontWeight: 600 }}>{item.name}</div>
+                          <FitBadge fit={item.fit} />
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                  <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                    <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>Stack</div>
+                    {stackLayers.map(([icon, label], i) => (
+                      <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                        <div style={{ width: "100%", borderRadius: 8, padding: "8px 12px", textAlign: "center", fontSize: 12, fontWeight: 600, color: "#fff", background: stackColors[i] + "22", border: `1px solid ${stackColors[i]}44`, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                          {icon} {label}
+                        </div>
+                        {i < stackLayers.length - 1 && <div style={{ color: "#475569", fontSize: 16, lineHeight: 1.2 }}>↓</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ background: "#1e3a5f", border: "1px solid #1d4ed8", borderRadius: 12, padding: 16, fontSize: 13, color: "#bfdbfe" }}>
+                  <span style={{ color: "#fff", fontWeight: 700 }}>Consolidated: </span>
+                  {workloads.length} workload{workloads.length > 1 ? "s" : ""} → <strong>{recs.protocols[0]?.name}</strong> protocol, <strong>{recs.archs[0]?.name}</strong>, <strong>{recs.tiers[0]?.name}</strong> primary tier.
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ── Tab: Vendors ───────────────────────────────────────────────────────────
+
+    function TabVendors({ workloads }) {
+      const merged  = useMemo(() => mergeParams(workloads), [workloads]);
+      const archKey = useMemo(() => getArchKey(merged), [merged]);
+      const [sel, setSel] = useState(null);
+      const active = sel || archKey;
+
+      return (
+        <div>
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 8 }}>Architecture Filter</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {[["afa","All-Flash"],["hybrid","Hybrid"],["hci","HCI"],["hdd","HDD/JBOD"]].map(([k, label]) => (
+                <button key={k} onClick={() => setSel(k === active && sel ? null : k)}
+                  style={{ padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid", borderColor: active === k ? "#60a5fa" : "#475569", background: active === k ? "#2563eb" : "#334155", color: active === k ? "#fff" : "#cbd5e1" }}>
+                  {label}{k === archKey && !sel ? " ★" : ""}
+                </button>
+              ))}
+            </div>
+            {!sel && workloads.length > 0 && <div style={{ color: "#34d399", fontSize: 11, marginTop: 4 }}>★ = recommended based on your workloads</div>}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            {(VENDORS[active] || []).map((v, i) => (
+              <div key={i} style={{ background: "#1e293b", borderRadius: 12, padding: 16, border: `1px solid ${v.fit === "green" ? "#065f46" : "#334155"}` }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontSize: 20 }}>{v.logo}</span>
+                    <span style={{ color: "#fff", fontWeight: 600, fontSize: 13 }}>{v.name}</span>
+                  </div>
+                  <FitBadge fit={v.fit} />
+                </div>
+                <div style={{ color: "#94a3b8", fontSize: 12 }}>{v.strength}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // ── Tab: Risk & RAID ───────────────────────────────────────────────────────
+
+    function TabRisk({ workloads }) {
+      const merged = useMemo(() => mergeParams(workloads), [workloads]);
+      const recs   = useMemo(() => getRecommendations(merged), [merged]);
+      const [selRaid, setSelRaid] = useState(recs.raidRec);
+      const [diskType, setDiskType] = useState(recs.tiers[0]?.diskKey || "ssd");
+      const [capTB, setCapTB]       = useState(20);
+      const [driveFail, setDriveFail] = useState(1);
+
+      const raid        = RAID_LEVELS.find(r => r.id === selRaid);
+      const rebuildH    = raid?.rebuildHours[diskType] || 4;
+      const rebuildTotal = (rebuildH * (capTB / 10)).toFixed(1);
+      const usable      = (capTB * (1 - raid?.overhead / 100)).toFixed(1);
+      const riskLevel   = driveFail === 2 && (selRaid === "raid5" || selRaid === "raid1") ? "critical"
+                        : rebuildTotal > 20 ? "high" : rebuildTotal > 8 ? "medium" : "low";
+      const riskColors  = { low: "#10b981", medium: "#f59e0b", high: "#ef4444", critical: "#dc2626" };
+      const riskPct     = Math.min(100, (rebuildTotal / 30) * 100);
+
+      return (
+        <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+          {/* Left */}
+          <div style={{ width: 280, flexShrink: 0 }}>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+              <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>RAID Level</div>
+              {RAID_LEVELS.map(r => (
+                <button key={r.id} onClick={() => setSelRaid(r.id)}
+                  style={{ display: "block", width: "100%", textAlign: "left", padding: "8px 12px", borderRadius: 8, marginBottom: 6, fontSize: 12, fontWeight: 600, cursor: "pointer", background: selRaid === r.id ? "#2563eb" : "#334155", color: selRaid === r.id ? "#fff" : "#cbd5e1", border: `1px solid ${selRaid === r.id ? "#60a5fa" : "#475569"}` }}>
+                  {r.name} {r.id === recs.raidRec ? <span style={{ color: "#34d399" }}>★ rec</span> : ""}
+                </button>
+              ))}
+            </div>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+              <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>Scenario</div>
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>Disk Type</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  {DISK_TYPES.map(d => (
+                    <button key={d.id} onClick={() => setDiskType(d.id)}
+                      style={{ padding: "4px 10px", borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: "pointer", background: diskType === d.id ? "#2563eb" : "#334155", color: diskType === d.id ? "#fff" : "#cbd5e1", border: `1px solid ${diskType === d.id ? "#60a5fa" : "#475569"}` }}>
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span style={{ color: "#cbd5e1" }}>Raw Capacity</span>
+                  <span style={{ color: "#fff", fontWeight: 700 }}>{capTB} TB</span>
+                </div>
+                <input type="range" min={1} max={200} value={capTB} onChange={e => setCapTB(Number(e.target.value))} style={{ accentColor: "#3b82f6", width: "100%" }} />
+              </div>
+              <div>
+                <div style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>Drive Failures to Simulate</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {[1, 2].map(n => (
+                    <button key={n} onClick={() => setDriveFail(n)}
+                      style={{ padding: "6px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", background: driveFail === n ? "#991b1b" : "#334155", color: "#fff", border: `1px solid ${driveFail === n ? "#f87171" : "#475569"}` }}>
+                      {n} Drive{n > 1 ? "s" : ""}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right */}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+              {[["Write Penalty", `${raid?.writePenalty}x`, "IOs per write op"],
+                ["Capacity Overhead", `${raid?.overhead}%`, `${usable} TB usable from ${capTB} TB raw`],
+                ["Rebuild Time", `${rebuildTotal}h`, `${diskType.toUpperCase()} @ ${capTB}TB`],
+                ["Rebuild Risk", raid?.rebuildRisk, "During rebuild window"]].map(([l, v, sub], i) => (
+                <div key={i} style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                  <div style={{ color: "#94a3b8", fontSize: 12, marginBottom: 4 }}>{l}</div>
+                  <div style={{ color: "#fff", fontWeight: 700, fontSize: 24 }}>{v}</div>
+                  <div style={{ color: "#64748b", fontSize: 11 }}>{sub}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+              <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 }}>Risk Assessment</div>
+              <div style={{ color: riskColors[riskLevel], fontWeight: 700, fontSize: 14, marginBottom: 8 }}>{riskLevel.toUpperCase()} RISK</div>
+              <div style={{ width: "100%", height: 12, background: "#334155", borderRadius: 9999, overflow: "hidden", marginBottom: 12 }}>
+                <div style={{ height: "100%", width: `${riskPct}%`, background: riskColors[riskLevel], borderRadius: 9999, transition: "width 0.3s" }} />
+              </div>
+              <div style={{ fontSize: 12, color: "#94a3b8" }}>
+                {driveFail === 2 && selRaid === "raid5"  && <div style={{ color: "#f87171", fontWeight: 700, marginBottom: 6 }}>🚨 RAID 5 cannot survive 2 simultaneous drive failures. Data loss risk is CRITICAL.</div>}
+                {driveFail === 2 && selRaid === "raid1"  && <div style={{ color: "#f87171", fontWeight: 700, marginBottom: 6 }}>🚨 RAID 1 cannot survive 2 failures. Data loss risk is CRITICAL.</div>}
+                {driveFail === 2 && (selRaid === "raid6" || selRaid === "raid60") && <div style={{ color: "#34d399", marginBottom: 6 }}>✓ {raid?.name} can survive 2 simultaneous drive failures safely.</div>}
+                {driveFail === 2 && selRaid === "raid10" && <div style={{ color: "#fcd34d", marginBottom: 6 }}>⚠ RAID 10 survives 2 failures only if they are in different mirror pairs.</div>}
+                <div>Rebuild window: <strong style={{ color: "#fff" }}>{rebuildTotal} hours</strong> — second failure during this window would be {riskLevel === "low" ? "unlikely but possible" : "a serious concern"}.</div>
+                {rebuildTotal > 15 && <div style={{ color: "#fcd34d", marginTop: 6 }}>⚠ Long rebuild time increases exposure. Consider proactive sparing or smaller drive capacities.</div>}
+              </div>
+            </div>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+              <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 8 }}>Recommendations</div>
+              {["For OLTP/low-latency: RAID 10 — lowest write penalty, fastest rebuild",
+                "For large capacity archival: RAID 6 — dual parity, tolerates 2 failures",
+                "Avoid RAID 5 on large SATA HDD arrays — rebuild times exceed 24h",
+                "Use hot spares to reduce rebuild initiation time in all configurations"].map((t, i) => (
+                <div key={i} style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>• {t}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ── Tab: TCO ───────────────────────────────────────────────────────────────
+
+    function TabTCO({ workloads }) {
+      const merged  = useMemo(() => mergeParams(workloads), [workloads]);
+      const archKey = useMemo(() => getArchKey(merged), [merged]);
+      const [capTB, setCapTB] = useState(50);
+      const [years, setYears] = useState(3);
+      const powerCostPerKWh = 0.12;
+      const hoursPerYear    = 8760;
+
+      const tcoData = ["afa","hybrid","hci","hdd"].map(k => {
+        const d = TCO_DATA[k];
+        const capex        = d.capexPerTB * capTB;
+        const powerPerYear = d.powerKW * hoursPerYear * powerCostPerKWh * 5;
+        const maintPerYear = capex * d.maintPct;
+        const total        = capex + (powerPerYear + maintPerYear) * years;
+        return { key: k, label: d.label, capex, powerPerYear, maintPerYear, total, perTBPerYear: (total / capTB / years).toFixed(0) };
+      });
+      const maxTotal = Math.max(...tcoData.map(t => t.total));
+
+      return (
+        <div>
+          <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 16, display: "flex", gap: 24, flexWrap: "wrap" }}>
+            {[["Capacity (TB usable)", capTB, 5, 500, 5, setCapTB, "#3b82f6", `${capTB} TB`],
+              ["TCO Period",           years,  1,   5, 1, setYears, "#8b5cf6", `${years} years`]].map(([l, v, min, max, step, set, c, disp]) => (
+              <div key={l} style={{ flex: 1, minWidth: 160 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span style={{ color: "#cbd5e1" }}>{l}</span>
+                  <span style={{ color: "#fff", fontWeight: 700 }}>{disp}</span>
+                </div>
+                <input type="range" min={min} max={max} step={step} value={v} onChange={e => set(Number(e.target.value))} style={{ accentColor: c, width: "100%" }} />
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+            {tcoData.map(t => (
+              <div key={t.key} style={{ background: "#1e293b", borderRadius: 12, padding: 16, border: `1px solid ${t.key === archKey ? "#065f46" : "#334155"}` }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                  <span style={{ color: "#fff", fontWeight: 600, fontSize: 13 }}>{t.label}</span>
+                  {t.key === archKey && <span style={{ fontSize: 11, background: "#064e3b", color: "#6ee7b7", padding: "2px 8px", borderRadius: 9999, fontWeight: 600 }}>Recommended</span>}
+                </div>
+                <div style={{ color: "#fff", fontWeight: 700, fontSize: 26, marginBottom: 4 }}>${(t.total / 1000).toFixed(0)}k</div>
+                <div style={{ color: "#94a3b8", fontSize: 11, marginBottom: 10 }}>{years}-year TCO · ${t.perTBPerYear}/TB/yr</div>
+                <div style={{ width: "100%", height: 8, background: "#334155", borderRadius: 9999, overflow: "hidden", marginBottom: 10 }}>
+                  <div style={{ height: "100%", width: `${(t.total / maxTotal) * 100}%`, background: t.key === archKey ? "#10b981" : "#6b7280", borderRadius: 9999 }} />
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
+                  {[["CapEx", t.capex], ["Power/yr", t.powerPerYear], ["Maint/yr", t.maintPerYear]].map(([l, v]) => (
+                    <div key={l} style={{ background: "#334155", borderRadius: 6, padding: 8, textAlign: "center" }}>
+                      <div style={{ color: "#94a3b8", fontSize: 10 }}>{l}</div>
+                      <div style={{ color: "#fff", fontWeight: 700, fontSize: 12 }}>${(v / 1000).toFixed(1)}k</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, fontSize: 12, color: "#64748b" }}>
+            <div style={{ color: "#94a3b8", fontWeight: 600, marginBottom: 4 }}>Assumptions</div>
+            CapEx based on street pricing estimates. Power at $0.12/kWh, ~5RU average footprint. Maintenance at 8–14% of CapEx/yr. Figures are indicative — actual quotes will vary by vendor, region, and discount level.
+          </div>
+        </div>
+      );
+    }
+
+    // ── Tab: Implementation ────────────────────────────────────────────────────
+
+    function generateBrocadeZoning(prefix, hostWWPNs, targetWWPNs) {
+      const lines = [];
+      lines.push("# ── Connect to Brocade switch CLI ──");
+      lines.push("# (SSH or serial console to the switch)");
+      lines.push("");
+      hostWWPNs.forEach((wwpn, i) => {
+        lines.push(`alicreate "${prefix}_hba${i+1}", "${wwpn}"`);
+      });
+      targetWWPNs.forEach((wwpn, i) => {
+        lines.push(`alicreate "${prefix}_tgt${i+1}", "${wwpn}"`);
+      });
+      lines.push("");
+      const members = [
+        ...hostWWPNs.map((_, i) => `${prefix}_hba${i+1}`),
+        ...targetWWPNs.map((_, i) => `${prefix}_tgt${i+1}`),
+      ].join("; ");
+      lines.push(`zonecreate "${prefix}_zone", "${members}"`);
+      lines.push(`cfgadd "cfg1", "${prefix}_zone"`);
+      lines.push(`cfgenable "cfg1"`);
+      lines.push(`cfgsave`);
+      return lines.join("\n");
+    }
+
+    function generateCiscoZoning(prefix, hostWWPNs, targetWWPNs, vsan) {
+      const lines = [];
+      lines.push("# ── Connect to Cisco MDS CLI ──");
+      lines.push("# (SSH to the MDS switch)");
+      lines.push(`conf t`);
+      lines.push(`  vsan database`);
+      lines.push(`    vsan ${vsan}`);
+      lines.push(`  exit`);
+      lines.push(`  zone name ${prefix}_zone vsan ${vsan}`);
+      hostWWPNs.forEach(wwpn => {
+        lines.push(`    member pwwn ${wwpn}`);
+      });
+      targetWWPNs.forEach(wwpn => {
+        lines.push(`    member pwwn ${wwpn}`);
+      });
+      lines.push(`  zoneset name ${prefix}_zset vsan ${vsan}`);
+      lines.push(`    member ${prefix}_zone`);
+      lines.push(`  zoneset activate name ${prefix}_zset vsan ${vsan}`);
+      lines.push(`end`);
+      lines.push(`copy running-config startup-config`);
+      return lines.join("\n");
+    }
+
+    function StepBlock({ title, cmd }) {
+      const copy = () => { try { navigator.clipboard.writeText(cmd); } catch(e) {} };
+      return (
+        <div style={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 10, marginBottom: 10, overflow: "hidden" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 12px", background: "#0f172a", borderBottom: "1px solid #334155" }}>
+            <span style={{ color: "#94a3b8", fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1 }}>{title}</span>
+            <button onClick={copy} style={{ background: "#334155", border: "none", borderRadius: 6, color: "#cbd5e1", fontSize: 11, padding: "3px 10px", cursor: "pointer", fontWeight: 600 }}>Copy</button>
+          </div>
+          <pre style={{ margin: 0, padding: "12px 14px", fontFamily: "monospace", fontSize: 12, color: "#4ade80", whiteSpace: "pre", overflowX: "auto", lineHeight: 1.65 }}>{cmd}</pre>
+        </div>
+      );
+    }
+
+    function TabImplementation({ workloads }) {
+      const merged = useMemo(() => mergeParams(workloads), [workloads]);
+      const recs   = useMemo(() => getRecommendations(merged), [merged]);
+      const defaultProto = recs.protocols[0]?.name?.toLowerCase().includes("fibre") ? "fc" : "iscsi";
+      const [proto, setProto] = useState(defaultProto);
+
+      // ── iSCSI state ──────────────────────────────────────────────────────────
+      const [iscsiDistro,    setIscsiDistro]    = useState("rhel");
+      const [iscsiIface,     setIscsiIface]     = useState("eth0");
+      const [iscsiHostIP,    setIscsiHostIP]    = useState("192.168.1.10");
+      const [iscsiIQN,       setIscsiIQN]       = useState("iqn.YYYY-MM.com.example:host-xxxxxx");
+      const [iscsiPortalIP,  setIscsiPortalIP]  = useState("192.168.1.20");
+      const [iscsiPortal2IP, setIscsiPortal2IP] = useState("192.168.1.21");
+      const [iscsiTargetIQN, setIscsiTargetIQN] = useState("iqn.2024-01.com.storage:array01");
+      const [iscsiCHAP,      setIscsiCHAP]      = useState(false);
+      const [iscsiCHAPUser,  setIscsiCHAPUser]  = useState("chapuser");
+      const [iscsiCHAPPass,  setIscsiCHAPPass]  = useState("chappassword123");
+      const [iscsiMultipath, setIscsiMultipath] = useState(true);
+
+      // ── FC state ─────────────────────────────────────────────────────────────
+      const [fcHBAVendor,   setFcHBAVendor]   = useState("qlogic");
+      const [fcNumPorts,    setFcNumPorts]    = useState(2);
+      const [fcWWPNs,       setFcWWPNs]       = useState(["00:00:00:00:00:00:00:01","00:00:00:00:00:00:00:02","00:00:00:00:00:00:00:03","00:00:00:00:00:00:00:04"]);
+      const [fcSwVendor,    setFcSwVendor]    = useState("brocade");
+      const [fcZonePrefix,  setFcZonePrefix]  = useState("zone_host01");
+      const [fcTargetWWPNs, setFcTargetWWPNs] = useState(["50:00:09:73:00:00:00:01","50:00:09:73:00:00:00:02"]);
+      const [fcVSAN,        setFcVSAN]        = useState(100);
+      const [fcMultipath,   setFcMultipath]   = useState(true);
+
+      useEffect(() => {
+        const now = new Date();
+        const ym  = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`;
+        const rand = Math.random().toString(36).slice(2,8);
+        setIscsiIQN(`iqn.${ym}.com.example:host-${rand}`);
+        const genWWPN = () => Array.from({length:8}, () => Math.floor(Math.random()*256).toString(16).padStart(2,"0")).join(":");
+        setFcWWPNs([genWWPN(), genWWPN(), genWWPN(), genWWPN()]);
+      }, []);
+
+      const btnSel  = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #60a5fa", background: "#2563eb", color: "#fff", outline: "none" };
+      const btnIdle = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #475569", background: "#334155", color: "#cbd5e1", outline: "none" };
+      const inputStyle = { width: "100%", background: "#0f172a", border: "1px solid #334155", borderRadius: 6, padding: "6px 10px", color: "#fff", fontSize: 12, fontFamily: "inherit", boxSizing: "border-box", marginBottom: 8 };
+      const sectionHdr = { color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 10 };
+      const panel = { background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 };
+      const fieldLabel = { color: "#cbd5e1", fontSize: 11, marginBottom: 4, display: "block" };
+
+      // ── iSCSI command generation ──────────────────────────────────────────────
+      const iscsiSteps = useMemo(() => {
+        const isRHEL = iscsiDistro === "rhel";
+        const steps = [];
+
+        steps.push({
+          title: `Step 1: Install Packages`,
+          cmd: isRHEL
+            ? `sudo dnf install -y iscsi-initiator-utils${iscsiMultipath ? " device-mapper-multipath" : ""}`
+            : `sudo apt-get update && sudo apt-get install -y open-iscsi${iscsiMultipath ? " multipath-tools" : ""}`
+        });
+
+        steps.push({
+          title: `Step 2: Enable & Start iSCSI Service`,
+          cmd: `sudo systemctl enable --now iscsid`
+        });
+
+        steps.push({
+          title: `Step 3: Configure Initiator IQN`,
+          cmd: `echo "InitiatorName=${iscsiIQN}" | sudo tee /etc/iscsi/initiatorname.iscsi\nsudo systemctl restart iscsid`
+        });
+
+        if (iscsiCHAP) {
+          steps.push({
+            title: `Step ${steps.length + 1}: Configure CHAP Authentication`,
+            cmd: [
+              `# Enable CHAP in /etc/iscsi/iscsid.conf`,
+              `sudo sed -i 's/^#node.session.auth.authmethod.*/node.session.auth.authmethod = CHAP/' /etc/iscsi/iscsid.conf`,
+              `sudo sed -i 's/^#node.session.auth.username .*/node.session.auth.username = ${iscsiCHAPUser}/' /etc/iscsi/iscsid.conf`,
+              `sudo sed -i 's/^#node.session.auth.password .*/node.session.auth.password = ${iscsiCHAPPass}/' /etc/iscsi/iscsid.conf`,
+              `sudo systemctl restart iscsid`,
+            ].join("\n")
+          });
+        }
+
+        const portalLines = [`sudo iscsiadm -m discovery -t sendtargets -p ${iscsiPortalIP}:3260`];
+        if (iscsiPortal2IP.trim()) portalLines.push(`sudo iscsiadm -m discovery -t sendtargets -p ${iscsiPortal2IP}:3260`);
+        steps.push({
+          title: `Step ${steps.length + 1}: Discover iSCSI Targets`,
+          cmd: portalLines.join("\n")
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Configure Automatic Login`,
+          cmd: `sudo iscsiadm -m node -T ${iscsiTargetIQN} -p ${iscsiPortalIP} -o update -n node.startup -v automatic`
+        });
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Login to All Nodes`,
+          cmd: `sudo iscsiadm -m node --loginall=automatic`
+        });
+
+        if (iscsiMultipath) {
+          steps.push({
+            title: `Step ${steps.length + 1}: Configure Multipath`,
+            cmd: [
+              `sudo tee /etc/multipath.conf << 'EOF'`,
+              `defaults {`,
+              `    user_friendly_names yes`,
+              `    find_multipaths    yes`,
+              `    polling_interval   5`,
+              `}`,
+              `EOF`,
+              `sudo systemctl enable --now multipathd`,
+              `sudo multipath -v2`,
+            ].join("\n")
+          });
+        }
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Rescan & Verify`,
+          cmd: [
+            `sudo iscsiadm -m session`,
+            iscsiMultipath ? `sudo multipath -ll` : `lsblk`,
+            `lsblk`,
+          ].join("\n")
+        });
+
+        return steps;
+      }, [iscsiDistro, iscsiHostIP, iscsiIQN, iscsiPortalIP, iscsiPortal2IP,
+          iscsiTargetIQN, iscsiCHAP, iscsiCHAPUser, iscsiCHAPPass, iscsiMultipath]);
+
+      // ── FC command generation ─────────────────────────────────────────────────
+      const fcSteps = useMemo(() => {
+        const driverMap = { qlogic: "qla2xxx", emulex: "lpfc", marvell: "qla2xxx" };
+        const driver = driverMap[fcHBAVendor];
+        const ports = fcWWPNs.slice(0, fcNumPorts);
+        const steps = [];
+
+        steps.push({
+          title: `Step 1: Load HBA Driver`,
+          cmd: [
+            `sudo modprobe ${driver}`,
+            `sudo systemctl enable --now multipathd`,
+            `# Verify driver loaded:`,
+            `lsmod | grep ${driver}`,
+          ].join("\n")
+        });
+
+        steps.push({
+          title: `Step 2: Discover Host WWPNs`,
+          cmd: ports.map((_, i) =>
+            `cat /sys/class/fc_host/host${i}/port_name`
+          ).join("\n") + `\n# Or use: systool -c fc_host -v | grep port_name`
+        });
+
+        steps.push({
+          title: `Step 3: Scan Fabric for Targets`,
+          cmd: ports.map((_, i) =>
+            `echo "1" | sudo tee /sys/class/fc_host/host${i}/issue_lip`
+          ).join("\n") + `\nsleep 5  # wait for fabric re-login`
+        });
+
+        steps.push({
+          title: `Step 4: Switch Zoning`,
+          cmd: fcSwVendor === "brocade"
+            ? generateBrocadeZoning(fcZonePrefix, ports, fcTargetWWPNs)
+            : generateCiscoZoning(fcZonePrefix, ports, fcTargetWWPNs, fcVSAN)
+        });
+
+        steps.push({
+          title: `Step 5: Rescan Host for New LUNs`,
+          cmd: ports.map((_, i) =>
+            `echo "- - -" | sudo tee /sys/class/scsi_host/host${i}/scan`
+          ).join("\n")
+        });
+
+        if (fcMultipath) {
+          steps.push({
+            title: `Step ${steps.length + 1}: Configure Multipath for FC`,
+            cmd: [
+              `sudo tee /etc/multipath.conf << 'EOF'`,
+              `defaults {`,
+              `    user_friendly_names yes`,
+              `    find_multipaths    yes`,
+              `    uid_attribute      ID_SERIAL`,
+              `    polling_interval   5`,
+              `}`,
+              `EOF`,
+              `sudo systemctl restart multipathd`,
+              `sudo multipath -v2`,
+            ].join("\n")
+          });
+        }
+
+        steps.push({
+          title: `Step ${steps.length + 1}: Verify`,
+          cmd: [
+            fcMultipath ? `sudo multipath -ll` : `lsblk`,
+            `lsblk`,
+            `systool -c fc_host -v | grep -E "node_name|port_name|port_state"`,
+          ].join("\n")
+        });
+
+        return steps;
+      }, [fcHBAVendor, fcNumPorts, fcWWPNs, fcSwVendor, fcZonePrefix, fcTargetWWPNs, fcVSAN, fcMultipath]);
+
+      const activeSteps = proto === "iscsi" ? iscsiSteps : fcSteps;
+      const copyAll = () => {
+        const all = activeSteps.map(s => `# ${s.title}\n${s.cmd}`).join("\n\n");
+        try { navigator.clipboard.writeText(all); } catch(e) {}
+      };
+
+      return (
+        <div>
+          {/* Protocol selector */}
+          <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+            {[["iscsi","iSCSI"],["fc","Fibre Channel (FC)"]].map(([k, label]) => (
+              <button key={k} onClick={() => setProto(k)} style={proto === k ? btnSel : btnIdle}>{label}</button>
+            ))}
+          </div>
+
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+            {/* Left: Config */}
+            <div style={{ width: 280, flexShrink: 0 }}>
+
+              {proto === "iscsi" && (<>
+                {/* Source Host */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Source Host</div>
+                  <label style={fieldLabel}>Linux Distro</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[["rhel","RHEL / Rocky"],["ubuntu","Ubuntu / Debian"]].map(([k, label]) => (
+                      <button key={k} onClick={() => setIscsiDistro(k)} style={{ ...(iscsiDistro===k ? btnSel : btnIdle), padding: "4px 10px", fontSize: 11, flex: 1 }}>{label}</button>
+                    ))}
+                  </div>
+                  <label style={fieldLabel}>Network Interface</label>
+                  <input style={inputStyle} value={iscsiIface} onChange={e => setIscsiIface(e.target.value)} placeholder="eth0" />
+                  <label style={fieldLabel}>Initiator IP</label>
+                  <input style={inputStyle} value={iscsiHostIP} onChange={e => setIscsiHostIP(e.target.value)} placeholder="192.168.1.10" />
+                  <label style={fieldLabel}>Initiator IQN</label>
+                  <input style={inputStyle} value={iscsiIQN} onChange={e => setIscsiIQN(e.target.value)} />
+                </div>
+
+                {/* Target */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Target / Array</div>
+                  <label style={fieldLabel}>Primary Portal IP</label>
+                  <input style={inputStyle} value={iscsiPortalIP} onChange={e => setIscsiPortalIP(e.target.value)} placeholder="192.168.1.20" />
+                  <label style={fieldLabel}>Secondary Portal IP (optional)</label>
+                  <input style={inputStyle} value={iscsiPortal2IP} onChange={e => setIscsiPortal2IP(e.target.value)} placeholder="leave blank to skip" />
+                  <label style={fieldLabel}>Target IQN</label>
+                  <input style={inputStyle} value={iscsiTargetIQN} onChange={e => setIscsiTargetIQN(e.target.value)} />
+                  <label style={fieldLabel}>CHAP Authentication</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: iscsiCHAP ? 8 : 0 }}>
+                    {[[false,"Off"],[true,"On"]].map(([v, label]) => (
+                      <button key={label} onClick={() => setIscsiCHAP(v)} style={{ ...(iscsiCHAP===v ? btnSel : btnIdle), padding: "4px 12px", fontSize: 11 }}>{label}</button>
+                    ))}
+                  </div>
+                  {iscsiCHAP && (<>
+                    <label style={{ ...fieldLabel, marginTop: 8 }}>CHAP Username</label>
+                    <input style={inputStyle} value={iscsiCHAPUser} onChange={e => setIscsiCHAPUser(e.target.value)} />
+                    <label style={fieldLabel}>CHAP Password</label>
+                    <input style={inputStyle} value={iscsiCHAPPass} onChange={e => setIscsiCHAPPass(e.target.value)} />
+                  </>)}
+                  <label style={{ ...fieldLabel, marginTop: 10 }}>Multipath (dm-multipath)</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {[[true,"On"],[false,"Off"]].map(([v, label]) => (
+                      <button key={label} onClick={() => setIscsiMultipath(v)} style={{ ...(iscsiMultipath===v ? btnSel : btnIdle), padding: "4px 12px", fontSize: 11 }}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+              </>)}
+
+              {proto === "fc" && (<>
+                {/* Host HBAs */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Host HBAs</div>
+                  <label style={fieldLabel}>HBA Vendor</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[["qlogic","QLogic"],["emulex","Emulex"],["marvell","Marvell"]].map(([k, label]) => (
+                      <button key={k} onClick={() => setFcHBAVendor(k)} style={{ ...(fcHBAVendor===k ? btnSel : btnIdle), padding: "4px 8px", fontSize: 11, flex: 1 }}>{label}</button>
+                    ))}
+                  </div>
+                  <label style={fieldLabel}>Number of HBA Ports</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[1,2,4].map(n => (
+                      <button key={n} onClick={() => setFcNumPorts(n)} style={{ ...(fcNumPorts===n ? btnSel : btnIdle), padding: "4px 12px", fontSize: 11, flex: 1 }}>{n}</button>
+                    ))}
+                  </div>
+                  {fcWWPNs.slice(0, fcNumPorts).map((wwpn, i) => (
+                    <div key={i}>
+                      <label style={fieldLabel}>Port {i+1} WWPN</label>
+                      <input style={inputStyle} value={wwpn} onChange={e => setFcWWPNs(prev => prev.map((w, idx) => idx === i ? e.target.value : w))} />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Switch / Fabric */}
+                <div style={panel}>
+                  <div style={sectionHdr}>Switch / Fabric</div>
+                  <label style={fieldLabel}>Switch Vendor</label>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                    {[["brocade","Brocade"],["cisco","Cisco MDS"]].map(([k, label]) => (
+                      <button key={k} onClick={() => setFcSwVendor(k)} style={{ ...(fcSwVendor===k ? btnSel : btnIdle), padding: "4px 10px", fontSize: 11, flex: 1 }}>{label}</button>
+                    ))}
+                  </div>
+                  {fcSwVendor === "cisco" && (<>
+                    <label style={fieldLabel}>VSAN ID</label>
+                    <input style={inputStyle} type="number" value={fcVSAN} onChange={e => setFcVSAN(Number(e.target.value))} min={1} max={4094} />
+                  </>)}
+                  <label style={fieldLabel}>Zone Name Prefix</label>
+                  <input style={inputStyle} value={fcZonePrefix} onChange={e => setFcZonePrefix(e.target.value)} />
+                  {fcTargetWWPNs.map((wwpn, i) => (
+                    <div key={i}>
+                      <label style={fieldLabel}>Target WWPN {i+1}</label>
+                      <input style={inputStyle} value={wwpn} onChange={e => setFcTargetWWPNs(prev => prev.map((w, idx) => idx === i ? e.target.value : w))} />
+                    </div>
+                  ))}
+                  <label style={{ ...fieldLabel, marginTop: 4 }}>Multipath (dm-multipath)</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {[[true,"On"],[false,"Off"]].map(([v, label]) => (
+                      <button key={label} onClick={() => setFcMultipath(v)} style={{ ...(fcMultipath===v ? btnSel : btnIdle), padding: "4px 12px", fontSize: 11 }}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+              </>)}
+            </div>
+
+            {/* Right: Generated commands */}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>
+                  Generated Commands · Linux · {proto === "iscsi" ? "iSCSI" : "Fibre Channel"}
+                </div>
+                <button onClick={copyAll}
+                  style={{ background: "#2563eb", border: "none", borderRadius: 8, color: "#fff", fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
+                  Copy All
+                </button>
+              </div>
+              {activeSteps.map((s, i) => <StepBlock key={i} title={s.title} cmd={s.cmd} />)}
+              <div style={{ color: "#475569", fontSize: 11, marginTop: 12, lineHeight: 1.5 }}>
+                ⚠ Commands are generated as guidance. Validate against your specific OS version, firmware, and vendor documentation before executing in production.
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ── App Shell ──────────────────────────────────────────────────────────────
+
+    function App() {
+      const [tab, setTab]           = useState(0);
+      const [workloads, setWorkloads] = useState([{ id: mkId(), workloadId: "oltp", params: { ...WORKLOADS[0].defaults } }]);
+
+      return (
+        <div style={{ minHeight: "100vh", background: "#0f172a", color: "#fff", fontFamily: "system-ui, sans-serif" }}>
+          {/* Header */}
+          <div style={{ background: "#1e293b", borderBottom: "1px solid #334155", padding: "16px 24px" }}>
+            <div style={{ maxWidth: 1100, margin: "0 auto", display: "flex", alignItems: "center", gap: 12 }}>
+              <span style={{ fontSize: 28 }}>🗃️</span>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Enterprise Storage Visualizer <span style={{ color: "#60a5fa", fontSize: 13, fontWeight: 400 }}>v2</span></h1>
+                <p style={{ margin: 0, color: "#94a3b8", fontSize: 12 }}>Multi-workload · Vendor mapping · Risk analysis · TCO</p>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ maxWidth: 1100, margin: "0 auto", padding: "24px 24px" }}>
+            {/* Tab bar */}
+            <div style={{ display: "flex", gap: 4, background: "#1e293b", padding: 4, borderRadius: 12, marginBottom: 24, flexWrap: "wrap" }}>
+              {TABS.map((t, i) => (
+                <button key={i} onClick={() => setTab(i)}
+                  style={{ padding: "8px 18px", borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: "pointer", border: "none", background: tab === i ? "#2563eb" : "transparent", color: tab === i ? "#fff" : "#94a3b8", transition: "all 0.15s" }}>
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            {tab === 0 && <TabWorkloads      workloads={workloads} setWorkloads={setWorkloads} />}
+            {tab === 1 && <TabVendors        workloads={workloads} />}
+            {tab === 2 && <TabRisk           workloads={workloads} />}
+            {tab === 3 && <TabTCO            workloads={workloads} />}
+            {tab === 4 && <TabImplementation workloads={workloads} />}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
