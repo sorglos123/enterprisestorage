@@ -81,9 +81,54 @@
       { id: "sata", label: "SATA HDD (7.2k)" },
     ];
 
-    const TABS = ["Workloads", "Vendors", "Risk & RAID", "TCO", "Implementation"];
+    const DISK_SPECS = {
+      nvme: { capacityTB: 3.84, iopsRead: 800000, iopsWrite: 200000, throughputMBs: 6800 },
+      ssd:  { capacityTB: 1.92, iopsRead: 100000, iopsWrite:  50000, throughputMBs: 550 },
+      sas:  { capacityTB: 1.2,  iopsRead:    250, iopsWrite:    250, throughputMBs: 200 },
+      sata: { capacityTB: 16,   iopsRead:     80, iopsWrite:     80, throughputMBs: 250 },
+    };
+
+    const TABS = ["Workloads", "Vendors", "Risk & RAID", "TCO", "Implementation", "Compare"];
+
+    const PROTOCOL_SPECS = {
+      iscsi: {
+        name: "iSCSI", color: "#3b82f6",
+        hardware: { nic: "10/25GbE NIC (any)", switch: "Standard Ethernet Switch", cables: "Cat6a / SFP+ DAC", hbaRequired: false },
+        perf: { latencyUs: 200, maxIOPS: 1000000, throughputGBs: 12, cpuOverhead: "Medium (TCP stack)" },
+        complexity: { steps: 10, configFiles: 3, learnCurve: "Low" },
+        cost: { nicCost: 200, switchPortCost: 300, cableCost: 20 },
+        bestFor: ["General purpose", "VMware datastores", "Budget-conscious environments", "Existing Ethernet infrastructure"],
+        limitations: ["Higher CPU overhead than FC/NVMe-oF", "Sensitive to network congestion", "TCP retransmits cause latency spikes"],
+      },
+      fc: {
+        name: "Fibre Channel", color: "#8b5cf6",
+        hardware: { nic: "FC HBA (16/32 Gbps)", switch: "Dedicated FC Switch", cables: "LC-LC OM4 Fiber", hbaRequired: true },
+        perf: { latencyUs: 100, maxIOPS: 2000000, throughputGBs: 25, cpuOverhead: "Low (HW offload)" },
+        complexity: { steps: 8, configFiles: 2, learnCurve: "High (zoning)" },
+        cost: { nicCost: 1500, switchPortCost: 1200, cableCost: 30 },
+        bestFor: ["Mission-critical databases", "High IOPS workloads", "Deterministic latency", "Large data centers"],
+        limitations: ["Dedicated infrastructure cost", "Zoning complexity", "Specialized skills needed"],
+      },
+      nvmeof: {
+        name: "NVMe-oF", color: "#06b6d4",
+        hardware: { nic: "25/100GbE NIC or RDMA HCA", switch: "High-speed Ethernet/IB Switch", cables: "SFP28/QSFP28 DAC/Fiber", hbaRequired: false },
+        perf: { latencyUs: 50, maxIOPS: 10000000, throughputGBs: 50, cpuOverhead: "Very Low (kernel bypass)" },
+        complexity: { steps: 8, configFiles: 2, learnCurve: "Medium" },
+        cost: { nicCost: 500, switchPortCost: 800, cableCost: 40 },
+        bestFor: ["AI/ML training", "Real-time analytics", "Lowest latency needs", "NVMe-native arrays"],
+        limitations: ["Requires modern kernel (5.0+)", "Fewer vendor options", "Ecosystem still maturing"],
+      },
+    };
     const fitColor = { green: "#10b981", yellow: "#f59e0b", red: "#ef4444" };
     const fitLabel = { green: "Best Fit", yellow: "Suitable", red: "Poor Fit" };
+
+    // ── Shared style constants ────────────────────────────────────────────────
+    const btnSel   = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #60a5fa", background: "#2563eb", color: "#fff", outline: "none" };
+    const btnIdle  = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #475569", background: "#334155", color: "#cbd5e1", outline: "none" };
+    const inputStyle  = { width: "100%", background: "#0f172a", border: "1px solid #334155", borderRadius: 6, padding: "6px 10px", color: "#fff", fontSize: 12, fontFamily: "inherit", boxSizing: "border-box", marginBottom: 8 };
+    const sectionHdr  = { color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 10 };
+    const panel       = { background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 };
+    const fieldLabel  = { color: "#cbd5e1", fontSize: 11, marginBottom: 4, display: "block" };
 
     let nextId = 1;
     const mkId = () => nextId++;
@@ -366,6 +411,8 @@
       const [diskType, setDiskType] = useState(recs.tiers[0]?.diskKey || "ssd");
       const [capTB, setCapTB]       = useState(20);
       const [driveFail, setDriveFail] = useState(1);
+      const [numDisks, setNumDisks]   = useState(12);
+      const [hotSpares, setHotSpares] = useState(1);
 
       const raid        = RAID_LEVELS.find(r => r.id === selRaid);
       const rebuildH    = raid?.rebuildHours[diskType] || 4;
@@ -409,7 +456,7 @@
                 </div>
                 <input type="range" min={1} max={200} value={capTB} onChange={e => setCapTB(Number(e.target.value))} style={{ accentColor: "#3b82f6", width: "100%" }} />
               </div>
-              <div>
+              <div style={{ marginBottom: 12 }}>
                 <div style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>Drive Failures to Simulate</div>
                 <div style={{ display: "flex", gap: 8 }}>
                   {[1, 2].map(n => (
@@ -419,6 +466,20 @@
                     </button>
                   ))}
                 </div>
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span style={{ color: "#cbd5e1" }}>Number of Disks</span>
+                  <span style={{ color: "#fff", fontWeight: 700 }}>{numDisks}</span>
+                </div>
+                <input type="range" min={2} max={100} value={numDisks} onChange={e => setNumDisks(Number(e.target.value))} style={{ accentColor: "#3b82f6", width: "100%" }} />
+              </div>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span style={{ color: "#cbd5e1" }}>Hot Spares</span>
+                  <span style={{ color: "#fff", fontWeight: 700 }}>{hotSpares}</span>
+                </div>
+                <input type="range" min={0} max={4} value={hotSpares} onChange={e => setHotSpares(Number(e.target.value))} style={{ accentColor: "#3b82f6", width: "100%" }} />
               </div>
             </div>
           </div>
@@ -452,7 +513,7 @@
                 {rebuildTotal > 15 && <div style={{ color: "#fcd34d", marginTop: 6 }}>⚠ Long rebuild time increases exposure. Consider proactive sparing or smaller drive capacities.</div>}
               </div>
             </div>
-            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+            <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
               <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 8 }}>Recommendations</div>
               {["For OLTP/low-latency: RAID 10 — lowest write penalty, fastest rebuild",
                 "For large capacity archival: RAID 6 — dual parity, tolerates 2 failures",
@@ -461,6 +522,46 @@
                 <div key={i} style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>• {t}</div>
               ))}
             </div>
+
+            {/* Capacity & Performance Calculator */}
+            {(() => {
+              const spec = DISK_SPECS[diskType];
+              const dataDisks = Math.max(1, numDisks - hotSpares);
+              const rawCap = dataDisks * spec.capacityTB;
+              const usableCap = rawCap * (1 - (raid?.overhead || 0) / 100);
+              const wp = raid?.writePenalty || 1;
+              const rIOPS = dataDisks * spec.iopsRead;
+              const wIOPS = Math.floor(dataDisks * spec.iopsWrite / wp);
+              const rThru = Math.round(dataDisks * spec.throughputMBs);
+              const wThru = Math.round(rThru / wp);
+              const fmt = (n) => n >= 1000000 ? `${(n/1000000).toFixed(1)}M` : n >= 1000 ? `${(n/1000).toFixed(0)}K` : `${n}`;
+              return (
+                <div style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                  <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 4 }}>
+                    Capacity & Performance Calculator
+                  </div>
+                  <div style={{ color: "#64748b", fontSize: 11, marginBottom: 12 }}>
+                    {numDisks}× {DISK_TYPES.find(d => d.id === diskType)?.label} · {raid?.name} · {hotSpares} hot spare{hotSpares !== 1 ? "s" : ""} · {dataDisks} data disks
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+                    {[
+                      ["Usable Capacity", `${usableCap.toFixed(1)} TB`, `${rawCap.toFixed(1)} TB raw`],
+                      ["Read IOPS", fmt(rIOPS), "aggregate"],
+                      ["Write IOPS", fmt(wIOPS), `${wp}x write penalty`],
+                      ["Read Throughput", `${fmt(rThru)} MB/s`, "aggregate"],
+                      ["Write Throughput", `${fmt(wThru)} MB/s`, `${wp}x penalty`],
+                      ["Cost Efficiency", `${(usableCap > 0 ? (numDisks * (diskType === "nvme" ? 800 : diskType === "ssd" ? 300 : diskType === "sas" ? 200 : 150)) / usableCap : 0).toFixed(0)} $/TB`, "est. media cost"],
+                    ].map(([label, value, sub], i) => (
+                      <div key={i} style={{ background: "#0f172a", borderRadius: 10, padding: 12 }}>
+                        <div style={{ color: "#94a3b8", fontSize: 10, marginBottom: 2 }}>{label}</div>
+                        <div style={{ color: i === 0 ? "#06b6d4" : "#fff", fontWeight: 700, fontSize: 18 }}>{value}</div>
+                        <div style={{ color: "#64748b", fontSize: 10 }}>{sub}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       );
@@ -530,6 +631,263 @@
         </div>
       );
     }
+
+    // ── Tab: Protocol Compare ──────────────────────────────────────────────────
+
+    function CompareBar({ valueA, valueB, maxVal, lowerIsBetter, colorA, colorB }) {
+      const pctA = Math.min(100, (valueA / maxVal) * 100);
+      const pctB = Math.min(100, (valueB / maxVal) * 100);
+      const aWins = lowerIsBetter ? valueA <= valueB : valueA >= valueB;
+      return (
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ height: 8, background: "#334155", borderRadius: 9999, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${pctA}%`, background: aWins ? colorA : "#475569", borderRadius: 9999, transition: "width 0.3s" }} />
+            </div>
+          </div>
+          <div style={{ width: 4 }} />
+          <div style={{ flex: 1 }}>
+            <div style={{ height: 8, background: "#334155", borderRadius: 9999, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${pctB}%`, background: !aWins ? colorB : "#475569", borderRadius: 9999, transition: "width 0.3s" }} />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function TabProtocolCompare({ workloads }) {
+      const [protoA, setProtoA] = useState("iscsi");
+      const [protoB, setProtoB] = useState("fc");
+      const [portCount, setPortCount] = useState(2);
+
+      const specA = PROTOCOL_SPECS[protoA];
+      const specB = PROTOCOL_SPECS[protoB];
+      const merged = useMemo(() => mergeParams(workloads), [workloads]);
+      const recs = useMemo(() => getRecommendations(merged), [merged]);
+
+      const protoKeys = [["iscsi","iSCSI"],["fc","Fibre Channel"],["nvmeof","NVMe-oF"]];
+      const totalCost = (spec) => (spec.cost.nicCost + spec.cost.switchPortCost + spec.cost.cableCost) * portCount;
+      const fmtIOPS = (n) => n >= 1000000 ? `${(n/1000000).toFixed(0)}M` : `${(n/1000).toFixed(0)}K`;
+
+      const cardStyle = { background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 };
+      const hdr = { color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 12 };
+      const rowStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid #1e293b" };
+
+      const getFit = (protoKey) => {
+        const match = recs.protocols.find(p => {
+          const n = p.name.toLowerCase();
+          if (protoKey === "iscsi") return n.includes("iscsi");
+          if (protoKey === "fc") return n.includes("fibre");
+          return n.includes("nvme");
+        });
+        return match ? match.fit : "red";
+      };
+
+      return (
+        <div>
+          {/* Protocol selectors */}
+          <div style={{ display: "flex", gap: 24, marginBottom: 20, flexWrap: "wrap" }}>
+            <div>
+              <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 2, marginBottom: 6 }}>Protocol A</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {protoKeys.map(([k, label]) => (
+                  <button key={k} onClick={() => { if (k !== protoB) setProtoA(k); }}
+                    style={{ ...(protoA === k ? { ...btnSel, borderColor: PROTOCOL_SPECS[k].color, background: PROTOCOL_SPECS[k].color } : btnIdle), padding: "5px 12px", fontSize: 11 }}>{label}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{ color: "#475569", fontSize: 24, fontWeight: 700, alignSelf: "flex-end" }}>vs</div>
+            <div>
+              <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 2, marginBottom: 6 }}>Protocol B</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {protoKeys.map(([k, label]) => (
+                  <button key={k} onClick={() => { if (k !== protoA) setProtoB(k); }}
+                    style={{ ...(protoB === k ? { ...btnSel, borderColor: PROTOCOL_SPECS[k].color, background: PROTOCOL_SPECS[k].color } : btnIdle), padding: "5px 12px", fontSize: 11 }}>{label}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{ alignSelf: "flex-end" }}>
+              <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 2, marginBottom: 6 }}>Ports per Host</div>
+              <div style={{ display: "flex", gap: 4 }}>
+                {[1,2,4].map(n => (
+                  <button key={n} onClick={() => setPortCount(n)}
+                    style={{ ...(portCount === n ? btnSel : btnIdle), padding: "5px 12px", fontSize: 11 }}>{n}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            {/* Hardware Requirements */}
+            <div style={cardStyle}>
+              <div style={hdr}>Hardware Requirements</div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #334155" }}>
+                    <th style={{ textAlign: "left", padding: "6px 8px", color: "#64748b", fontWeight: 600 }}></th>
+                    <th style={{ textAlign: "left", padding: "6px 8px", color: specA.color, fontWeight: 700 }}>{specA.name}</th>
+                    <th style={{ textAlign: "left", padding: "6px 8px", color: specB.color, fontWeight: 700 }}>{specB.name}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[["NIC/HBA","nic"],["Switch","switch"],["Cables","cables"]].map(([label, key]) => (
+                    <tr key={key} style={{ borderBottom: "1px solid #1e293b" }}>
+                      <td style={{ padding: "6px 8px", color: "#94a3b8" }}>{label}</td>
+                      <td style={{ padding: "6px 8px", color: "#cbd5e1" }}>{specA.hardware[key]}</td>
+                      <td style={{ padding: "6px 8px", color: "#cbd5e1" }}>{specB.hardware[key]}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td style={{ padding: "6px 8px", color: "#94a3b8" }}>Dedicated HBA?</td>
+                    <td style={{ padding: "6px 8px", color: specA.hardware.hbaRequired ? "#f59e0b" : "#10b981" }}>{specA.hardware.hbaRequired ? "Yes" : "No"}</td>
+                    <td style={{ padding: "6px 8px", color: specB.hardware.hbaRequired ? "#f59e0b" : "#10b981" }}>{specB.hardware.hbaRequired ? "Yes" : "No"}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Performance */}
+            <div style={cardStyle}>
+              <div style={hdr}>Performance</div>
+              {[
+                ["Latency", specA.perf.latencyUs, specB.perf.latencyUs, 300, true, "μs"],
+                ["Max IOPS", specA.perf.maxIOPS, specB.perf.maxIOPS, 10000000, false, ""],
+                ["Throughput", specA.perf.throughputGBs, specB.perf.throughputGBs, 50, false, " GB/s"],
+              ].map(([label, vA, vB, maxV, lower, unit]) => (
+                <div key={label} style={{ marginBottom: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
+                    <span style={{ color: specA.color, fontWeight: 700 }}>{typeof vA === "number" && vA > 9999 ? fmtIOPS(vA) : vA}{unit}</span>
+                    <span style={{ color: "#94a3b8" }}>{label}</span>
+                    <span style={{ color: specB.color, fontWeight: 700 }}>{typeof vB === "number" && vB > 9999 ? fmtIOPS(vB) : vB}{unit}</span>
+                  </div>
+                  <CompareBar valueA={vA} valueB={vB} maxVal={maxV} lowerIsBetter={lower} colorA={specA.color} colorB={specB.color} />
+                </div>
+              ))}
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginTop: 8 }}>
+                <span style={{ color: specA.color }}>{specA.perf.cpuOverhead}</span>
+                <span style={{ color: "#64748b" }}>CPU Overhead</span>
+                <span style={{ color: specB.color }}>{specB.perf.cpuOverhead}</span>
+              </div>
+            </div>
+
+            {/* Cost Estimate */}
+            <div style={cardStyle}>
+              <div style={hdr}>Cost Estimate ({portCount} port{portCount > 1 ? "s" : ""} per host)</div>
+              {[
+                ["NIC/HBA", specA.cost.nicCost, specB.cost.nicCost],
+                ["Switch Port", specA.cost.switchPortCost, specB.cost.switchPortCost],
+                ["Cable", specA.cost.cableCost, specB.cost.cableCost],
+              ].map(([label, cA, cB]) => (
+                <div key={label} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", fontSize: 12, borderBottom: "1px solid #0f172a" }}>
+                  <span style={{ color: specA.color, fontWeight: 600 }}>${(cA * portCount).toLocaleString()}</span>
+                  <span style={{ color: "#94a3b8" }}>{label}</span>
+                  <span style={{ color: specB.color, fontWeight: 600 }}>${(cB * portCount).toLocaleString()}</span>
+                </div>
+              ))}
+              <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0 0", fontSize: 14, fontWeight: 700 }}>
+                <span style={{ color: specA.color }}>${totalCost(specA).toLocaleString()}</span>
+                <span style={{ color: "#fff" }}>Total</span>
+                <span style={{ color: specB.color }}>${totalCost(specB).toLocaleString()}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+                <div style={{ flex: 1, height: 6, background: "#334155", borderRadius: 9999, marginRight: 4, overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${Math.min(100, totalCost(specA) / Math.max(totalCost(specA), totalCost(specB)) * 100)}%`, background: totalCost(specA) <= totalCost(specB) ? specA.color : "#475569", borderRadius: 9999 }} />
+                </div>
+                <div style={{ flex: 1, height: 6, background: "#334155", borderRadius: 9999, marginLeft: 4, overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${Math.min(100, totalCost(specB) / Math.max(totalCost(specA), totalCost(specB)) * 100)}%`, background: totalCost(specB) <= totalCost(specA) ? specB.color : "#475569", borderRadius: 9999 }} />
+                </div>
+              </div>
+            </div>
+
+            {/* Complexity & Fit */}
+            <div style={cardStyle}>
+              <div style={hdr}>Complexity & Workload Fit</div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 8 }}>
+                {[[specA, protoA], [specB, protoB]].map(([spec, key]) => (
+                  <div key={key} style={{ textAlign: key === protoA ? "left" : "right" }}>
+                    <div style={{ color: spec.color, fontWeight: 700, marginBottom: 2 }}>{spec.name}</div>
+                    <div style={{ color: "#94a3b8", fontSize: 11 }}>{spec.complexity.steps} steps · {spec.complexity.configFiles} config files</div>
+                    <div style={{ color: "#94a3b8", fontSize: 11 }}>Learning curve: {spec.complexity.learnCurve}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ borderTop: "1px solid #334155", paddingTop: 8, marginTop: 4 }}>
+                <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Workload Fit</div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <div style={{ display: "inline-block", padding: "2px 8px", borderRadius: 9999, fontSize: 11, fontWeight: 600, color: "#fff", background: fitColor[getFit(protoA)] }}>{fitLabel[getFit(protoA)]}</div>
+                  <span style={{ color: "#64748b", fontSize: 11 }}>for your workload</span>
+                  <div style={{ display: "inline-block", padding: "2px 8px", borderRadius: 9999, fontSize: 11, fontWeight: 600, color: "#fff", background: fitColor[getFit(protoB)] }}>{fitLabel[getFit(protoB)]}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Best For / Limitations */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            {[specA, specB].map((spec, si) => (
+              <div key={si} style={{ background: "#1e293b", borderRadius: 12, padding: 16 }}>
+                <div style={{ color: spec.color, fontWeight: 700, fontSize: 13, marginBottom: 8 }}>{spec.name}</div>
+                <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, marginBottom: 4 }}>Best For</div>
+                {spec.bestFor.map((t, i) => <div key={i} style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 3 }}>+ {t}</div>)}
+                <div style={{ color: "#94a3b8", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, marginTop: 8, marginBottom: 4 }}>Limitations</div>
+                {spec.limitations.map((t, i) => <div key={i} style={{ color: "#64748b", fontSize: 12, marginBottom: 3 }}>- {t}</div>)}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // ── Vendor Array CLI definitions ────────────────────────────────────────────
+
+    const ARRAY_VENDORS = {
+      ontap: {
+        name: "NetApp ONTAP", logo: "🔷",
+        fields: [
+          { key: "svm", label: "SVM Name", default: "svm1" },
+          { key: "aggr", label: "Aggregate", default: "aggr1_data" },
+        ],
+        commands: (p) => [
+          { title: "Create Volume", cmd: `vol create -vserver ${p.svm} -volume ${p.vol} -aggregate ${p.aggr} -size ${p.size}TB -space-guarantee none -percent-snapshot-space 5` },
+          { title: "Create Initiator Group", cmd: `igroup create -vserver ${p.svm} -igroup ${p.igroup} -protocol ${p.proto} -ostype linux` },
+          { title: "Add Initiator to Group", cmd: `igroup add -vserver ${p.svm} -igroup ${p.igroup} -initiator ${p.initiator}` },
+          { title: "Create LUN", cmd: `lun create -vserver ${p.svm} -path /vol/${p.vol}/${p.lun} -size ${p.size}TB -ostype linux` },
+          { title: "Map LUN to Host", cmd: `lun map -vserver ${p.svm} -path /vol/${p.vol}/${p.lun} -igroup ${p.igroup} -lun-id 0` },
+          { title: "Create Snapshot Policy", cmd: `snapshot policy create -policy ${p.snap} -enabled true -schedule1 hourly -count1 24 -schedule2 daily -count2 7` },
+        ],
+      },
+      powerstore: {
+        name: "Dell PowerStore", logo: "🔶",
+        fields: [],
+        commands: (p) => [
+          { title: "Create Volume", cmd: `# Dell PowerStore (REST CLI / PowerStore Manager)\nNew-Volume -Name "${p.vol}" -Size ${p.size}TB -Description "Created by storage visualizer"` },
+          { title: "Create Host", cmd: `New-Host -Name "${p.igroup}" -OsType "Linux" -InitiatorType "${p.proto === "fcp" ? "FC" : p.proto === "nvme" ? "NVMe" : "iSCSI"}"` },
+          { title: "Add Initiator", cmd: `Add-HostInitiator -HostName "${p.igroup}" -PortName "${p.initiator}"` },
+          { title: "Map Volume to Host", cmd: `New-VolumeHostMapping -VolumeName "${p.vol}" -HostName "${p.igroup}"` },
+          { title: "Create Snapshot Rule", cmd: `New-SnapshotRule -Name "${p.snap}" -Interval "ONE_HOUR" -RetentionCount 24` },
+        ],
+      },
+      primera: {
+        name: "HPE Primera/Alletra", logo: "🟢",
+        fields: [],
+        commands: (p) => [
+          { title: "Create Virtual Volume", cmd: `createvv -snp_cpg SSD_r6 SSD_r6 ${p.vol} ${p.size}T` },
+          { title: "Create Host", cmd: `createhost -${p.proto === "fcp" ? "fc" : p.proto === "nvme" ? "fc -persona 17" : "iscsi"} ${p.igroup} ${p.initiator}` },
+          { title: "Create VLUN (Map LUN)", cmd: `createvlun ${p.vol} auto ${p.igroup}` },
+          { title: "Create Snapshot Schedule", cmd: `createsched -name ${p.snap} hourly\ncreategroupsv -sched ${p.snap} ${p.vol}` },
+        ],
+      },
+      purity: {
+        name: "Pure Storage FlashArray", logo: "🟠",
+        fields: [],
+        commands: (p) => [
+          { title: "Create Volume", cmd: `purevol create --size ${p.size}T ${p.vol}` },
+          { title: "Create Host", cmd: `purehost create --${p.proto === "fcp" ? "wwnlist" : p.proto === "nvme" ? "nqnlist" : "iqnlist"} ${p.initiator} ${p.igroup}` },
+          { title: "Connect Volume to Host", cmd: `purevol connect --host ${p.igroup} ${p.vol}` },
+          { title: "Create Protection Group", cmd: `purepgroup create --hostlist ${p.igroup} ${p.snap}\npurepgroup setattr --schedule-snap-enabled --snap-frequency 3600 --snap-retention 86400 ${p.snap}` },
+        ],
+      },
+    };
 
     // ── Tab: Implementation ────────────────────────────────────────────────────
 
@@ -631,8 +989,22 @@
       const [nvmeSubsysNQN,  setNvmeSubsysNQN]  = useState("nqn.2024-01.com.storage:subsys01");
       const [nvmeMultipath,  setNvmeMultipath]  = useState(true);
 
+      // ── Multi-host / cluster state ─────────────────────────────────────────
+      const [clusterSize, setClusterSize] = useState(1);
+
       // ── Shared state ────────────────────────────────────────────────────────
       const [showTeardown, setShowTeardown] = useState(false);
+
+      // ── Array-side command state ────────────────────────────────────────────
+      const [showArrayCmds, setShowArrayCmds] = useState(false);
+      const [arrayVendor, setArrayVendor] = useState("ontap");
+      const [arrayVolName, setArrayVolName] = useState("vol_data01");
+      const [arrayLunName, setArrayLunName] = useState("lun0");
+      const [arraySizeTB, setArraySizeTB] = useState(2);
+      const [arrayIgroupName, setArrayIgroupName] = useState("host_group01");
+      const [arraySnapPolicy, setArraySnapPolicy] = useState("snap_daily");
+      const [arraySVM, setArraySVM] = useState("svm1");
+      const [arrayAggr, setArrayAggr] = useState("aggr1_data");
 
       useEffect(() => {
         const now = new Date();
@@ -644,12 +1016,28 @@
         setFcWWPNs([genWWPN(), genWWPN(), genWWPN(), genWWPN()]);
       }, []);
 
-      const btnSel  = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #60a5fa", background: "#2563eb", color: "#fff", outline: "none" };
-      const btnIdle = { padding: "6px 14px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #475569", background: "#334155", color: "#cbd5e1", outline: "none" };
-      const inputStyle = { width: "100%", background: "#0f172a", border: "1px solid #334155", borderRadius: 6, padding: "6px 10px", color: "#fff", fontSize: 12, fontFamily: "inherit", boxSizing: "border-box", marginBottom: 8 };
-      const sectionHdr = { color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 10 };
-      const panel = { background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 };
-      const fieldLabel = { color: "#cbd5e1", fontSize: 11, marginBottom: 4, display: "block" };
+      // ── Derive cluster hosts from template (host 1 = current fields) ────────
+      const hosts = useMemo(() => {
+        const genWWPN = () => Array.from({length:8}, () => Math.floor(Math.random()*256).toString(16).padStart(2,"0")).join(":");
+        const baseIP = iscsiHostIP.split(".");
+        const lastOctet = parseInt(baseIP[3]) || 10;
+        const prefix = baseIP.slice(0, 3).join(".");
+        return Array.from({ length: clusterSize }, (_, i) => {
+          if (i === 0) return {
+            hostname: "host01", ip: iscsiHostIP, iqn: iscsiIQN,
+            wwpns: fcWWPNs.slice(0, fcNumPorts), nqn: nvmeHostNQN, iface: iscsiIface,
+          };
+          const r = Math.random().toString(36).slice(2, 8);
+          return {
+            hostname: `host${String(i + 1).padStart(2, "0")}`,
+            ip: `${prefix}.${lastOctet + i}`,
+            iqn: iscsiIQN.replace(/host-\w+/, `host-${r}`),
+            wwpns: Array.from({ length: fcNumPorts }, genWWPN),
+            nqn: nvmeHostNQN.replace(/host-\w+/, `host-${r}`),
+            iface: iscsiIface,
+          };
+        });
+      }, [clusterSize, iscsiHostIP, iscsiIQN, fcWWPNs, fcNumPorts, nvmeHostNQN, iscsiIface]);
 
       // ── iSCSI command generation ──────────────────────────────────────────────
       const iscsiSteps = useMemo(() => {
@@ -682,18 +1070,22 @@
         });
 
         steps.push({
-          title: `Step ${steps.length + 1}: Configure Initiator IQN`,
-          cmd: `echo "InitiatorName=${iscsiIQN}" | sudo tee /etc/iscsi/initiatorname.iscsi\nsudo systemctl restart iscsid`
+          title: `Step ${steps.length + 1}: Configure Initiator IQN${hosts.length > 1 ? " (per host)" : ""}`,
+          cmd: hosts.map(h => [
+            hosts.length > 1 ? `# ── ${h.hostname} (${h.ip}) ──` : null,
+            `echo "InitiatorName=${h.iqn}" | sudo tee /etc/iscsi/initiatorname.iscsi`,
+            `sudo systemctl restart iscsid`,
+          ].filter(Boolean).join("\n")).join("\n\n")
         });
 
         steps.push({
-          title: `Step ${steps.length + 1}: Bind iSCSI to Network Interface`,
-          cmd: [
-            `# Create iSCSI interface binding for dedicated storage network`,
-            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o new`,
-            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o update -n iface.net_ifacename -v ${iscsiIface}`,
-            `sudo iscsiadm -m iface -I ${iscsiIface}_if -o update -n iface.ipaddress -v ${iscsiHostIP}`,
-          ].join("\n")
+          title: `Step ${steps.length + 1}: Bind iSCSI to Network Interface${hosts.length > 1 ? " (per host)" : ""}`,
+          cmd: hosts.map(h => [
+            hosts.length > 1 ? `# ── ${h.hostname} (${h.ip}) ──` : `# Create iSCSI interface binding for dedicated storage network`,
+            `sudo iscsiadm -m iface -I ${h.iface}_if -o new`,
+            `sudo iscsiadm -m iface -I ${h.iface}_if -o update -n iface.net_ifacename -v ${h.iface}`,
+            `sudo iscsiadm -m iface -I ${h.iface}_if -o update -n iface.ipaddress -v ${h.ip}`,
+          ].join("\n")).join("\n\n")
         });
 
         if (iscsiCHAP) {
@@ -771,7 +1163,7 @@
 
         return steps;
       }, [iscsiDistro, iscsiIface, iscsiHostIP, iscsiIQN, iscsiPortalIP, iscsiPortal2IP,
-          iscsiTargetIQN, iscsiCHAP, iscsiCHAPUser, iscsiCHAPPass, iscsiMultipath, showTeardown]);
+          iscsiTargetIQN, iscsiCHAP, iscsiCHAPUser, iscsiCHAPPass, iscsiMultipath, showTeardown, hosts]);
 
       // ── FC command generation ─────────────────────────────────────────────────
       const fcSteps = useMemo(() => {
@@ -824,11 +1216,15 @@
           ].join("\n")
         });
 
+        const allHostWWPNs = hosts.length > 1
+          ? hosts.flatMap(h => h.wwpns)
+          : ports;
         steps.push({
-          title: `Step ${steps.length + 1}: Switch Zoning`,
-          cmd: fcSwVendor === "brocade"
-            ? generateBrocadeZoning(fcZonePrefix, ports, fcTargetWWPNs)
-            : generateCiscoZoning(fcZonePrefix, ports, fcTargetWWPNs, fcVSAN)
+          title: `Step ${steps.length + 1}: Switch Zoning${hosts.length > 1 ? ` (${hosts.length} hosts)` : ""}`,
+          cmd: (hosts.length > 1 ? `# Zoning includes WWPNs from ${hosts.length} hosts (${allHostWWPNs.length} initiator ports)\n` : "")
+            + (fcSwVendor === "brocade"
+              ? generateBrocadeZoning(fcZonePrefix, allHostWWPNs, fcTargetWWPNs)
+              : generateCiscoZoning(fcZonePrefix, allHostWWPNs, fcTargetWWPNs, fcVSAN))
         });
 
         steps.push({
@@ -889,7 +1285,7 @@
         }
 
         return steps;
-      }, [fcHBAVendor, fcNumPorts, fcWWPNs, fcSwVendor, fcZonePrefix, fcTargetWWPNs, fcVSAN, fcMultipath, showTeardown]);
+      }, [fcHBAVendor, fcNumPorts, fcWWPNs, fcSwVendor, fcZonePrefix, fcTargetWWPNs, fcVSAN, fcMultipath, showTeardown, hosts]);
 
       // ── NVMe-oF command generation ──────────────────────────────────────────
       const nvmeSteps = useMemo(() => {
@@ -930,12 +1326,13 @@
         });
 
         steps.push({
-          title: `Step ${steps.length + 1}: Configure Host NQN`,
-          cmd: [
-            `echo "${nvmeHostNQN}" | sudo tee /etc/nvme/hostnqn`,
+          title: `Step ${steps.length + 1}: Configure Host NQN${hosts.length > 1 ? " (per host)" : ""}`,
+          cmd: hosts.map(h => [
+            hosts.length > 1 ? `# ── ${h.hostname} (${h.ip}) ──` : null,
+            `echo "${h.nqn}" | sudo tee /etc/nvme/hostnqn`,
             `# Generate a unique Host ID if not already set:`,
             `[ -f /etc/nvme/hostid ] || uuidgen | sudo tee /etc/nvme/hostid`,
-          ].join("\n")
+          ].filter(Boolean).join("\n")).join("\n\n")
         });
 
         if (nvmeMultipath) {
@@ -956,13 +1353,13 @@
         });
 
         steps.push({
-          title: `Step ${steps.length + 1}: Connect to NVMe Subsystem`,
-          cmd: [
-            `sudo nvme connect -t ${nvmeTransport} -n ${nvmeSubsysNQN} -a ${nvmeTargetIP} -s ${nvmeTargetPort}`,
+          title: `Step ${steps.length + 1}: Connect to NVMe Subsystem${hosts.length > 1 ? " (per host)" : ""}`,
+          cmd: hosts.map(h => [
+            hosts.length > 1 ? `# ── ${h.hostname} (${h.ip}) ──` : null,
+            `sudo nvme connect -t ${nvmeTransport} -n ${nvmeSubsysNQN} -a ${nvmeTargetIP} -s ${nvmeTargetPort}${nvmeTransport === "tcp" ? ` --host-traddr ${h.ip}` : ""}`,
             `# For persistent connections across reboots:`,
-            `# Add to /etc/nvme/discovery.conf:`,
             `echo "-t ${nvmeTransport} -a ${nvmeTargetIP} -s ${nvmeTargetPort}" | sudo tee -a /etc/nvme/discovery.conf`,
-          ].join("\n")
+          ].filter(Boolean).join("\n")).join("\n\n")
         });
 
         steps.push({
@@ -994,7 +1391,7 @@
         }
 
         return steps;
-      }, [nvmeDistro, nvmeTransport, nvmeHostNQN, nvmeTargetIP, nvmeTargetPort, nvmeSubsysNQN, nvmeMultipath, showTeardown]);
+      }, [nvmeDistro, nvmeTransport, nvmeHostNQN, nvmeTargetIP, nvmeTargetPort, nvmeSubsysNQN, nvmeMultipath, showTeardown, hosts]);
 
       const activeSteps = proto === "nvmeof" ? nvmeSteps : proto === "fc" ? fcSteps : iscsiSteps;
       const copyAll = () => {
@@ -1027,10 +1424,23 @@
       return (
         <div>
           {/* Protocol selector */}
-          <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+          <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
             {[["iscsi","iSCSI"],["fc","Fibre Channel (FC)"],["nvmeof","NVMe-oF"]].map(([k, label]) => (
               <button key={k} onClick={() => setProto(k)} style={proto === k ? btnSel : btnIdle}>{label}</button>
             ))}
+          </div>
+
+          {/* Cluster size selector */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20 }}>
+            <span style={{ color: "#94a3b8", fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1 }}>Hosts in Cluster</span>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[1, 2, 4, 8].map(n => (
+                <button key={n} onClick={() => setClusterSize(n)}
+                  style={{ ...(clusterSize === n ? btnSel : btnIdle), padding: "4px 10px", fontSize: 12, minWidth: 34 }}>
+                  {n}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
@@ -1205,6 +1615,80 @@
               </div>
             </div>
           </div>
+
+          {/* Array-Side Commands */}
+          <div style={{ marginTop: 16 }}>
+            <button onClick={() => setShowArrayCmds(!showArrayCmds)}
+              style={{ ...btnIdle, display: "flex", alignItems: "center", gap: 6, marginBottom: showArrayCmds ? 12 : 0 }}>
+              <span style={{ transform: showArrayCmds ? "rotate(90deg)" : "none", display: "inline-block", transition: "transform 0.2s" }}>▶</span>
+              Array-Side Commands (Storage Array CLI)
+            </button>
+            {showArrayCmds && (() => {
+              const vendor = ARRAY_VENDORS[arrayVendor];
+              const protoMap = { iscsi: "iscsi", fc: "fcp", nvmeof: "nvme" };
+              const initiatorMap = { iscsi: iscsiIQN, fc: fcWWPNs[0], nvmeof: nvmeHostNQN };
+              const params = {
+                svm: arraySVM, aggr: arrayAggr, vol: arrayVolName, lun: arrayLunName,
+                size: arraySizeTB, igroup: arrayIgroupName, snap: arraySnapPolicy,
+                proto: protoMap[proto], initiator: initiatorMap[proto],
+              };
+              const steps = vendor.commands(params);
+              return (
+                <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+                  <div style={{ width: 280, flexShrink: 0 }}>
+                    <div style={panel}>
+                      <div style={sectionHdr}>Array Vendor</div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 12 }}>
+                        {Object.entries(ARRAY_VENDORS).map(([k, v]) => (
+                          <button key={k} onClick={() => setArrayVendor(k)}
+                            style={{ ...(arrayVendor === k ? btnSel : btnIdle), padding: "4px 10px", fontSize: 11 }}>
+                            {v.logo} {v.name}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={sectionHdr}>Volume / LUN</div>
+                      <label style={fieldLabel}>Volume Name</label>
+                      <input style={inputStyle} value={arrayVolName} onChange={e => setArrayVolName(e.target.value)} />
+                      {arrayVendor !== "purity" && <>
+                        <label style={fieldLabel}>LUN Name</label>
+                        <input style={inputStyle} value={arrayLunName} onChange={e => setArrayLunName(e.target.value)} />
+                      </>}
+                      <label style={fieldLabel}>Size (TB)</label>
+                      <input style={inputStyle} type="number" min={1} max={100} value={arraySizeTB} onChange={e => setArraySizeTB(Number(e.target.value))} />
+                      <label style={fieldLabel}>Host/Initiator Group</label>
+                      <input style={inputStyle} value={arrayIgroupName} onChange={e => setArrayIgroupName(e.target.value)} />
+                      <label style={fieldLabel}>Snapshot Policy Name</label>
+                      <input style={inputStyle} value={arraySnapPolicy} onChange={e => setArraySnapPolicy(e.target.value)} />
+                      {arrayVendor === "ontap" && <>
+                        <label style={fieldLabel}>SVM Name</label>
+                        <input style={inputStyle} value={arraySVM} onChange={e => setArraySVM(e.target.value)} />
+                        <label style={fieldLabel}>Aggregate</label>
+                        <input style={inputStyle} value={arrayAggr} onChange={e => setArrayAggr(e.target.value)} />
+                      </>}
+                    </div>
+                    <div style={{ ...panel, background: "#0f172a", fontSize: 11, color: "#64748b" }}>
+                      Initiator: <span style={{ color: "#cbd5e1" }}>{initiatorMap[proto]}</span><br/>
+                      Protocol: <span style={{ color: "#cbd5e1" }}>{protoMap[proto]}</span>
+                    </div>
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                      <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>
+                        {vendor.name} · Array Commands
+                      </div>
+                      <button onClick={() => {
+                        const all = steps.map(s => `# ${s.title}\n${s.cmd}`).join("\n\n");
+                        try { navigator.clipboard.writeText(all); } catch(e) {}
+                      }} style={{ background: "#2563eb", border: "none", borderRadius: 8, color: "#fff", fontSize: 12, padding: "6px 14px", cursor: "pointer", fontWeight: 700 }}>
+                        Copy All
+                      </button>
+                    </div>
+                    {steps.map((s, i) => <StepBlock key={i} title={`${vendor.name} — ${s.title}`} cmd={s.cmd} />)}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
         </div>
       );
     }
@@ -1244,6 +1728,7 @@
             {tab === 2 && <TabRisk           workloads={workloads} />}
             {tab === 3 && <TabTCO            workloads={workloads} />}
             {tab === 4 && <TabImplementation workloads={workloads} />}
+            {tab === 5 && <TabProtocolCompare workloads={workloads} />}
           </div>
         </div>
       );
