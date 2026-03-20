@@ -445,7 +445,76 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       return "hybrid";
     }
 
-    function getRecommendations(p) {
+    function getSignalProfile(p, workloadCount) {
+      return {
+        latencyCritical: p.latency >= 75,
+        performanceHeavy: p.iops >= 70,
+        capacityHeavy: p.capacity >= 80,
+        readBiased: p.readRatio >= 70,
+        concurrencyHeavy: p.concurrency >= 75,
+        mixedWorkload: workloadCount >= 2,
+        denseConsolidation: workloadCount >= 3,
+      };
+    }
+
+    function getConfidenceLabel(signals, conflicts) {
+      const pressureCount = [signals.latencyCritical, signals.performanceHeavy, signals.capacityHeavy, signals.concurrencyHeavy].filter(Boolean).length;
+      if (!conflicts.length && pressureCount >= 2) return "High";
+      if (conflicts.length >= 2 || (signals.capacityHeavy && signals.performanceHeavy)) return "Medium";
+      return "Medium";
+    }
+
+    function buildRecommendationExplanation(p, recs, meta = {}) {
+      const workloadCount = meta.workloadCount || 1;
+      const conflicts = meta.conflicts || [];
+      const signals = getSignalProfile(p, workloadCount);
+      const drivers = [];
+      const tradeoffs = [];
+      const sensitivity = [];
+      const alternatives = [];
+
+      if (signals.latencyCritical) drivers.push(`Latency sensitivity is high at ${p.latency}/100, which pushes the design toward lower-latency fabrics and flash.`);
+      if (signals.performanceHeavy) drivers.push(`Performance demand is elevated at ${p.iops}/100 IOPS pressure, which favors enterprise block protocols and flash tiers.`);
+      if (signals.capacityHeavy) drivers.push(`Capacity demand is high at ${p.capacity}/100, so usable capacity efficiency matters more than in a pure performance design.`);
+      if (signals.concurrencyHeavy) drivers.push(`Concurrency is high at ${p.concurrency}/100, increasing the value of predictable latency and workload isolation.`);
+      if (signals.readBiased) drivers.push(`Read ratio is ${p.readRatio}%, which broadens the viable protocol and tier options compared with write-heavy OLTP-style traffic.`);
+      if (signals.mixedWorkload) drivers.push(`${workloadCount} workloads are being consolidated, so the result favors safer general-purpose patterns over a narrow single-workload optimum.`);
+      if (!drivers.length) drivers.push("The workload profile is balanced, so the engine defaults toward broadly compatible storage choices.");
+
+      if (recs.protocols[0]?.name === "NVMe-oF") tradeoffs.push("You are trading simplicity for lower latency and higher throughput headroom.");
+      if (recs.protocols[0]?.name === "Fibre Channel (FC)") tradeoffs.push("You are trading Ethernet simplicity for deterministic SAN behavior and operational complexity.");
+      if (recs.protocols[0]?.name === "iSCSI") tradeoffs.push("You are prioritizing operational simplicity and cost efficiency over the absolute lowest-latency option.");
+      if (recs.archs[0]?.key === "afa") tradeoffs.push("All-flash improves tail latency, but raises cost per usable TB compared with hybrid or HDD-centric designs.");
+      if (recs.archs[0]?.key === "hci") tradeoffs.push("HCI improves consolidation and operational alignment, but narrows the design around virtualization-style patterns.");
+      if (recs.archs[0]?.key === "hdd") tradeoffs.push("HDD/JBOD improves cost per TB, but sacrifices latency and rebuild behavior.");
+      if (recs.raidRec === "raid10") tradeoffs.push("RAID 10 reduces write penalty and rebuild exposure, but gives up 50% raw capacity efficiency.");
+      if (recs.raidRec === "raid6") tradeoffs.push("RAID 6 improves fault tolerance and usable capacity, but accepts a heavier write penalty and slower rebuild characteristics.");
+
+      if (recs.protocols[1]) alternatives.push(`${recs.protocols[1].name} is the main protocol runner-up if you want to rebalance toward ${recs.protocols[1].note.toLowerCase()}.`);
+      if (recs.archs[1]) alternatives.push(`${recs.archs[1].name} is the main architecture runner-up if your budget or capacity priorities increase.`);
+      if (recs.tiers[1]) alternatives.push(`${recs.tiers[1].name} remains viable if you want a cheaper media profile than ${recs.tiers[0]?.name}.`);
+      if (!alternatives.length) alternatives.push("The current profile is concentrated enough that the engine does not expose a strong runner-up path yet.");
+
+      if (recs.protocols[0]?.name === "NVMe-oF") sensitivity.push("If latency drops below 75 and IOPS demand softens, iSCSI or FC would become easier to justify operationally.");
+      if (recs.protocols[0]?.name === "Fibre Channel (FC)") sensitivity.push("If simplicity and existing Ethernet reuse matter more than deterministic latency, iSCSI becomes more attractive.");
+      if (recs.archs[0]?.key === "afa") sensitivity.push("If capacity rises further without matching latency pressure, hybrid or HDD-oriented architectures should move up.");
+      if (recs.archs[0]?.key !== "hdd") sensitivity.push("If capacity goes above 80 while IOPS falls below 35, the engine will pivot toward HDD-centric or object-oriented patterns.");
+      if (recs.raidRec === "raid10") sensitivity.push("If usable capacity pressure becomes more important than write latency, RAID 5 or RAID 6 should overtake RAID 10.");
+      if (!sensitivity.length) sensitivity.push("A modest change in workload pressure should keep the current recommendation stable.");
+
+      return {
+        confidence: getConfidenceLabel(signals, conflicts),
+        signals,
+        mergedInputs: { ...p, workloadCount, conflicts: conflicts.length },
+        drivers,
+        tradeoffs,
+        alternatives,
+        sensitivity,
+        conflicts,
+      };
+    }
+
+    function getRecommendations(p, meta = {}) {
       const { iops, latency, capacity, readRatio, concurrency } = p;
       const protocols = [];
       // NVMe-oF: high latency sensitivity OR high IOPS (≥70 — covers AI/ML, AFA block, NVMe/FC)
@@ -478,7 +547,8 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       else if (iops >= 60) raidRec = "raid10";
       else if (capacity >= 60) raidRec = "raid5";
 
-      return { protocols, archs, tiers, raidRec };
+      const recs = { protocols, archs, tiers, raidRec };
+      return { ...recs, _explain: buildRecommendationExplanation(p, recs, meta) };
     }
 
     function mergeParams(wls) {
@@ -562,8 +632,8 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
     function TabWorkloads({ workloads, setWorkloads }) {
       const [adding, setAdding] = useState(false);
       const merged   = useMemo(() => mergeParams(workloads), [workloads]);
-      const recs     = useMemo(() => getRecommendations(merged), [merged]);
       const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+      const recs     = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
 
       const addWorkload = wl => { setWorkloads(prev => [...prev, { id: mkId(), workloadId: wl.id, params: { ...wl.defaults } }]); setAdding(false); };
       const removeWorkload = id => setWorkloads(prev => prev.filter(w => w.id !== id));
@@ -571,6 +641,7 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
       const stackColors  = ["#3b82f6", "#8b5cf6", "#06b6d4", "#10b981"];
       const stackLayers  = [["💻","Application Layer"], ["🔌", recs.protocols[0]?.name || "Protocol"], ["🏗️", recs.archs[0]?.name || "Architecture"], ["💽", recs.tiers[0]?.name || "Disk"]];
+      const explain = recs._explain;
 
       return (
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
@@ -659,6 +730,27 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
                 <div style={{ background: "#1e3a5f", border: "1px solid #1d4ed8", borderRadius: 12, padding: 16, fontSize: 13, color: "#bfdbfe" }}>
                   <span style={{ color: "#fff", fontWeight: 700 }}>Consolidated: </span>
                   {workloads.length} workload{workloads.length > 1 ? "s" : ""} → <strong>{recs.protocols[0]?.name}</strong> protocol, <strong>{recs.archs[0]?.name}</strong>, <strong>{recs.tiers[0]?.name}</strong> primary tier.
+                </div>
+                <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginTop: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>Why This Recommendation</div>
+                    <div style={{ background: explain.confidence === "High" ? "#064e3b" : "#3f3f46", color: explain.confidence === "High" ? "#6ee7b7" : "#e4e4e7", borderRadius: 9999, padding: "3px 10px", fontSize: 11, fontWeight: 700 }}>
+                      Confidence: {explain.confidence}
+                    </div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                    {[["Primary Drivers", explain.drivers], ["Tradeoffs", explain.tradeoffs], ["Alternatives", explain.alternatives], ["What Changes The Result", explain.sensitivity]].map(([title, items]) => (
+                      <div key={title} style={{ background: "#0f172a", borderRadius: 10, padding: 12 }}>
+                        <div style={{ color: "#cbd5e1", fontSize: 12, fontWeight: 700, marginBottom: 8 }}>{title}</div>
+                        {items.map((item, i) => (
+                          <div key={i} style={{ color: "#94a3b8", fontSize: 12, lineHeight: 1.5, marginBottom: i === items.length - 1 ? 0 : 6 }}>• {item}</div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 12, color: "#64748b", fontSize: 11, lineHeight: 1.5 }}>
+                    Merged profile: {explain.mergedInputs.workloadCount} workload{explain.mergedInputs.workloadCount > 1 ? "s" : ""} · IOPS {explain.mergedInputs.iops} · Latency {explain.mergedInputs.latency} · Capacity {explain.mergedInputs.capacity} · Read {explain.mergedInputs.readRatio}% · Concurrency {explain.mergedInputs.concurrency}
+                  </div>
                 </div>
               </>
             )}
