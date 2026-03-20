@@ -760,7 +760,7 @@
                     <span style={{ color: "#94a3b8" }}>{label}{scales && portCount > 1 ? <span style={{ color: "#475569", fontWeight: 400 }}> ×{portCount}</span> : null}</span>
                     <span style={{ color: specB.color, fontWeight: 700 }}>{typeof vB === "number" && vB > 9999 ? fmtIOPS(vB) : vB}{unit}</span>
                   </div>
-                  <CompareBar valueA={vA} valueB={vB} maxVal={maxV * portCount} lowerIsBetter={lower} colorA={specA.color} colorB={specB.color} />
+                  <CompareBar valueA={vA} valueB={vB} maxVal={maxV} lowerIsBetter={lower} colorA={specA.color} colorB={specB.color} />
                 </div>
               ))}
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginTop: 8 }}>
