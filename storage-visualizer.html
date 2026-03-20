@@ -457,10 +457,379 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       };
     }
 
-    function getConfidenceLabel(signals, conflicts) {
-      const pressureCount = [signals.latencyCritical, signals.performanceHeavy, signals.capacityHeavy, signals.concurrencyHeavy].filter(Boolean).length;
-      if (!conflicts.length && pressureCount >= 2) return "High";
-      if (conflicts.length >= 2 || (signals.capacityHeavy && signals.performanceHeavy)) return "Medium";
+    // ── Scored candidate engine (Phase 1) ──────────────────────────────────────
+
+    function scoreProtocolCandidates(p) {
+      const { iops, latency, capacity, readRatio, concurrency } = p;
+      const candidates = [
+        {
+          key: "nvmeof", name: "NVMe-oF",
+          score: Math.min(100, Math.round(
+            (latency >= 75 ? 40 : latency >= 50 ? 22 : 5) +
+            (iops >= 70 ? 35 : iops >= 50 ? 20 : 5) +
+            (concurrency >= 70 ? 15 : 5) +
+            (capacity <= 60 ? 10 : 4)
+          )),
+          pros: [
+            latency >= 75 && "Lowest latency for your latency-sensitive workload",
+            iops >= 70 && "Highest throughput ceiling for your IOPS demand",
+            concurrency >= 70 && "Predictable latency under high concurrency",
+          ].filter(Boolean),
+          cons: [
+            "Requires NVMe-capable HBAs and switches",
+            "Highest infrastructure cost and operational complexity",
+            capacity >= 80 && "Over-provisioned for high-capacity, low-IOPS workloads",
+          ].filter(Boolean),
+          note: "Lowest latency, highest throughput",
+          fit: (latency >= 75 || iops >= 70) ? "green" : "yellow",
+        },
+        {
+          key: "fc", name: "Fibre Channel (FC)",
+          score: Math.min(100, Math.round(
+            (iops >= 70 ? 35 : iops >= 50 ? 20 : 5) +
+            (concurrency >= 75 ? 30 : concurrency >= 50 ? 15 : 5) +
+            (latency >= 60 ? 20 : 10) +
+            (capacity <= 70 ? 10 : 4)
+          )),
+          pros: [
+            iops >= 70 && "Deterministic latency for high-IOPS block workloads",
+            concurrency >= 75 && "Excellent under high concurrency with a dedicated fabric",
+            "Mature enterprise ecosystem with proven reliability",
+          ].filter(Boolean),
+          cons: [
+            "Requires a dedicated FC fabric and HBAs",
+            "Higher cost than iSCSI for equivalent throughput",
+            capacity >= 85 && "FC overhead is hard to justify for bulk or archival workloads",
+          ].filter(Boolean),
+          note: "Enterprise-grade, deterministic latency",
+          fit: iops >= 70 ? "green" : ((concurrency >= 80 && iops >= 55) ? "yellow" : "red"),
+        },
+        {
+          key: "iscsi", name: "iSCSI",
+          score: Math.min(100, Math.round(
+            (iops >= 40 ? 25 : iops >= 20 ? 15 : 5) +
+            (latency < 75 ? 25 : 10) +
+            (readRatio >= 60 ? 15 : 10) +
+            20 +
+            (capacity >= 50 ? 10 : 5)
+          )),
+          pros: [
+            "Runs on standard Ethernet — no dedicated fabric needed",
+            "Lowest infrastructure cost of block protocols",
+            iops >= 40 && "Adequate IOPS headroom for your workload demand",
+          ].filter(Boolean),
+          cons: [
+            latency >= 75 && "Higher and less predictable latency than NVMe-oF or FC",
+            iops >= 75 && "IOPS ceiling may limit you at peak demand",
+            "Competes with general IP traffic unless isolated to dedicated NICs",
+          ].filter(Boolean),
+          note: "IP-based SAN, cost-effective",
+          fit: iops >= 70 ? "yellow" : "green",
+        },
+        {
+          key: "nfs", name: "NFS / SMB",
+          score: Math.min(100, Math.round(
+            (readRatio >= 70 ? 30 : readRatio >= 50 ? 15 : 5) +
+            (concurrency <= 60 ? 20 : 5) +
+            (iops <= 60 ? 20 : 5) +
+            15
+          )),
+          pros: [
+            readRatio >= 70 && "Good fit for your read-heavy access pattern",
+            concurrency <= 60 && "Works well at moderate concurrency",
+            "Easiest shared file access without block-level management",
+          ].filter(Boolean),
+          cons: [
+            iops >= 60 && "NFS/SMB overhead is significant at your IOPS level",
+            latency >= 70 && "Not suitable for latency-critical applications",
+            concurrency >= 75 && "High concurrency can saturate NFS server threads",
+          ].filter(Boolean),
+          note: "File-based, good for shared access",
+          fit: (readRatio >= 70 && concurrency <= 60) ? "yellow" : "red",
+        },
+        {
+          key: "s3", name: "S3 / Object",
+          score: Math.min(100, Math.round(
+            (capacity >= 80 ? 40 : capacity >= 60 ? 20 : 5) +
+            (iops <= 40 ? 30 : iops <= 60 ? 10 : 0) +
+            (readRatio >= 60 ? 15 : 5) +
+            10
+          )),
+          pros: [
+            capacity >= 80 && "Optimal fit for your high-capacity requirement",
+            iops <= 40 && "Object storage overhead is acceptable at your low-IOPS profile",
+            "Massively scalable — no practical upper capacity limit",
+          ].filter(Boolean),
+          cons: [
+            iops >= 50 && "Object storage latency is too high for your IOPS demand",
+            latency >= 70 && "Not suitable for latency-sensitive workloads",
+            "Requires application changes to use S3 API",
+          ].filter(Boolean),
+          note: "Unstructured data at scale",
+          fit: (capacity >= 80 && iops <= 40) ? "green" : "red",
+        },
+      ];
+      return candidates.sort((a, b) => b.score - a.score);
+    }
+
+    function scoreArchCandidates(p) {
+      const { iops, latency, capacity, concurrency } = p;
+      const candidates = [
+        {
+          key: "afa", name: "All-Flash Array (AFA)",
+          score: Math.min(100, Math.round(
+            (latency >= 70 ? 40 : latency >= 50 ? 22 : 5) +
+            (iops >= 70 ? 35 : iops >= 50 ? 20 : 5) +
+            (capacity <= 60 ? 15 : capacity <= 80 ? 8 : 3) +
+            (concurrency >= 60 ? 10 : 5)
+          )),
+          pros: [
+            latency >= 70 && "Flash eliminates mechanical latency for your latency-sensitive profile",
+            iops >= 70 && "Sustained IOPS headroom comfortably exceeds your demand",
+            "Consistent tail latency — no seek-time variance",
+          ].filter(Boolean),
+          cons: [
+            capacity >= 85 && "Cost per usable TB is high — hybrid or HDD tiers may be more efficient",
+            "Higher CapEx than hybrid for equivalent usable capacity",
+          ].filter(Boolean),
+          fit: (latency >= 80 && iops >= 75) ? "green" : "yellow",
+        },
+        {
+          key: "hybrid", name: "Hybrid Array",
+          score: Math.min(100, Math.round(
+            (iops >= 40 && iops < 80 ? 35 : iops >= 80 ? 15 : 20) +
+            (latency >= 40 && latency < 80 ? 25 : 10) +
+            (capacity >= 40 ? 25 : 10) +
+            15
+          )),
+          pros: [
+            "Balances flash performance with HDD capacity cost",
+            iops >= 40 && iops < 80 && "Adequate tier separation for your mixed IOPS profile",
+            "Auto-tiering keeps hot data on flash without manual management",
+          ].filter(Boolean),
+          cons: [
+            latency >= 80 && "Auto-tiering introduces latency variance during cold-to-warm transitions",
+            iops >= 75 && "IOPS ceiling constrained by flash tier sizing",
+          ].filter(Boolean),
+          fit: "yellow",
+        },
+        {
+          key: "hci", name: "Hyperconverged (HCI)",
+          score: Math.min(100, Math.round(
+            (concurrency >= 75 ? 40 : concurrency >= 50 ? 20 : 5) +
+            (capacity <= 60 ? 20 : 10) +
+            (iops >= 40 ? 20 : 10) +
+            15
+          )),
+          pros: [
+            concurrency >= 75 && "Scale-out node architecture suits your high-concurrency workload",
+            "Unified compute and storage reduces operational overhead",
+            "Good fit for virtualization and VDI-style workloads",
+          ].filter(Boolean),
+          cons: [
+            capacity >= 70 && "Capacity costs scale linearly with nodes — expensive at high capacity",
+            latency >= 80 && "Software-defined storage overhead adds latency vs dedicated SAN",
+          ].filter(Boolean),
+          fit: concurrency >= 85 ? "green" : "yellow",
+        },
+        {
+          key: "hdd", name: "HDD-Based / JBOD",
+          score: Math.min(100, Math.round(
+            (capacity >= 80 ? 40 : capacity >= 60 ? 20 : 5) +
+            (iops <= 35 ? 35 : iops <= 60 ? 10 : 0) +
+            (latency <= 50 ? 15 : 5) +
+            10
+          )),
+          pros: [
+            capacity >= 80 && "Best cost-per-TB for your high-capacity requirement",
+            iops <= 35 && "Suitable for your low-IOPS sequential workload",
+            "Lowest CapEx per usable TB of all architectures",
+          ].filter(Boolean),
+          cons: [
+            latency >= 60 && "Mechanical latency is incompatible with your latency requirements",
+            iops >= 50 && "IOPS limited by spindle count — many drives needed for your demand",
+            "Rebuild risk is high on large-capacity drives",
+          ].filter(Boolean),
+          fit: (capacity >= 80 && iops <= 35) ? "green" : "red",
+        },
+      ];
+      return candidates.sort((a, b) => b.score - a.score);
+    }
+
+    function scoreTierCandidates(p) {
+      const { iops, latency, capacity } = p;
+      const candidates = [
+        {
+          key: "nvme", name: "NVMe SSD",
+          score: Math.min(100, Math.round(
+            (latency >= 70 ? 45 : latency >= 50 ? 25 : 5) +
+            (iops >= 75 ? 35 : iops >= 50 ? 20 : 5) +
+            (capacity <= 60 ? 15 : 5)
+          )),
+          pros: [
+            latency >= 70 && "Sub-millisecond access for your latency-critical requirement",
+            iops >= 75 && "Highest per-drive IOPS of any media type",
+            "No moving parts — zero mechanical latency variance",
+          ].filter(Boolean),
+          cons: [
+            capacity >= 85 && "NVMe cost per TB is highest — over-provisioned for bulk storage",
+            "Highest media cost per TB",
+          ].filter(Boolean),
+          diskKey: "nvme",
+          fit: (latency >= 70 || iops >= 75) ? "green" : "yellow",
+        },
+        {
+          key: "ssd", name: "SAS/SATA SSD",
+          score: Math.min(100, Math.round(
+            (iops >= 45 && latency >= 40 ? 35 : iops >= 30 ? 20 : 5) +
+            (latency >= 40 && latency < 80 ? 30 : 10) +
+            (capacity >= 40 ? 20 : 10) +
+            15
+          )),
+          pros: [
+            "Better cost-per-IOPS than NVMe at moderate demand",
+            iops >= 45 && "Adequate sustained IOPS for your workload",
+            "Wide compatibility with existing SAS/SATA infrastructure",
+          ].filter(Boolean),
+          cons: [
+            latency >= 80 && "Interface overhead is measurable at your latency sensitivity level",
+            iops >= 75 && "IOPS ceiling lower than NVMe — could bottleneck at peak",
+          ].filter(Boolean),
+          diskKey: "ssd",
+          fit: iops >= 65 ? "yellow" : "green",
+        },
+        {
+          key: "sas", name: "SAS HDD (15k)",
+          score: Math.min(100, Math.round(
+            (iops >= 30 ? 20 : 5) +
+            (capacity >= 50 ? 25 : 10) +
+            (latency < 60 ? 20 : 5) +
+            15
+          )),
+          pros: [
+            "Better IOPS per dollar than SATA HDD for mixed workloads",
+            capacity >= 50 && "Reasonable capacity at lower cost than SSD",
+            "15k RPM reduces seek latency vs 7.2k drives",
+          ].filter(Boolean),
+          cons: [
+            latency >= 60 && "Mechanical latency (3–5ms) is significant for your requirements",
+            iops >= 60 && "IOPS per spindle max ~200 — many drives needed for your demand",
+          ].filter(Boolean),
+          diskKey: "sas",
+          fit: "yellow",
+        },
+        {
+          key: "sata", name: "SATA HDD (7.2k)",
+          score: Math.min(100, Math.round(
+            (capacity >= 70 ? 45 : capacity >= 50 ? 20 : 5) +
+            (iops <= 40 ? 30 : 5) +
+            (latency < 50 ? 15 : 0) +
+            5
+          )),
+          pros: [
+            capacity >= 70 && "Lowest cost per TB for your capacity-heavy requirement",
+            iops <= 40 && "Suitable for your low-IOPS workload profile",
+            "Best TCO per TB for bulk or cold data",
+          ].filter(Boolean),
+          cons: [
+            latency >= 50 && "7.2k RPM means 5–10ms seek latency — unacceptable for latency-sensitive use",
+            iops >= 50 && "IOPS severely constrained at 7.2k RPM",
+            "Long rebuild times on large drives increase exposure window",
+          ].filter(Boolean),
+          diskKey: "sata",
+          fit: (capacity >= 70 && iops <= 40) ? "green" : "red",
+        },
+      ];
+      return candidates.sort((a, b) => b.score - a.score);
+    }
+
+    function scoreRAIDCandidates(p) {
+      const { iops, latency, capacity } = p;
+      const candidates = [
+        {
+          id: "raid10", name: "RAID 10",
+          score: Math.min(100, Math.round(
+            (latency >= 80 && iops >= 80 ? 50 : iops >= 60 ? 35 : 10) +
+            (latency >= 70 ? 30 : 15) +
+            (capacity <= 50 ? 20 : 5)
+          )),
+          pros: [
+            "No parity write penalty — best write IOPS of any parity RAID",
+            "Fastest rebuild — mirrors only, no parity recalculation",
+            latency >= 70 && "No parity overhead for your latency-sensitive workload",
+          ].filter(Boolean),
+          cons: [
+            "50% raw capacity efficiency — highest overhead",
+            capacity >= 70 && "Capacity overhead is significant given your high capacity requirement",
+          ].filter(Boolean),
+        },
+        {
+          id: "raid5", name: "RAID 5",
+          score: Math.min(100, Math.round(
+            (iops >= 30 && iops < 60 ? 35 : 15) +
+            (capacity >= 30 ? 25 : 10) +
+            (latency < 70 ? 25 : 10) +
+            10
+          )),
+          pros: [
+            "Good balance of capacity efficiency and fault tolerance",
+            capacity >= 40 && "~25% overhead gives reasonable usable capacity",
+            "Widely supported and mature technology",
+          ].filter(Boolean),
+          cons: [
+            iops >= 70 && "4-IO write penalty is measurable at your IOPS demand",
+            "Cannot survive 2 simultaneous drive failures",
+            capacity >= 80 && "Rebuild time on large arrays can exceed 24h",
+          ].filter(Boolean),
+        },
+        {
+          id: "raid6", name: "RAID 6",
+          score: Math.min(100, Math.round(
+            (capacity >= 80 ? 45 : capacity >= 60 ? 25 : 10) +
+            (iops <= 35 ? 30 : 10) +
+            (latency < 60 ? 20 : 10)
+          )),
+          pros: [
+            capacity >= 70 && "Dual parity matches your high-capacity, long-rebuild exposure profile",
+            "Survives 2 simultaneous drive failures safely",
+            "Best fault tolerance at scale",
+          ].filter(Boolean),
+          cons: [
+            iops >= 60 && "Heavier write penalty than RAID 5 or RAID 10 at your IOPS level",
+            latency >= 70 && "Double parity write overhead adds measurable latency",
+            "Slower rebuild than RAID 5",
+          ].filter(Boolean),
+        },
+        {
+          id: "raid1", name: "RAID 1",
+          score: Math.min(100, Math.round(
+            (iops <= 30 ? 20 : 5) +
+            (capacity <= 20 ? 20 : 5) +
+            15
+          )),
+          pros: [
+            "Simplest implementation — pure mirroring",
+            "Fast read performance from mirrored copies",
+            "Easiest to recover from single drive failure",
+          ].filter(Boolean),
+          cons: [
+            "50% capacity overhead without striping benefit",
+            iops >= 40 && "No striping — IOPS limited to single drive at your demand level",
+            "Only practical for 2-drive or very small configurations",
+          ].filter(Boolean),
+        },
+      ];
+      return candidates.sort((a, b) => b.score - a.score);
+    }
+
+    function scoredConfidence(protoCandidates, archCandidates, conflicts, workloadCount) {
+      const protoMargin = protoCandidates.length > 1
+        ? protoCandidates[0].score - protoCandidates[1].score : 40;
+      const archMargin = archCandidates.length > 1
+        ? archCandidates[0].score - archCandidates[1].score : 40;
+      const avgMargin = (protoMargin + archMargin) / 2;
+      if (conflicts.length === 0 && avgMargin >= 20 && workloadCount <= 2) return "High";
+      if (conflicts.length >= 2 || avgMargin < 5) return "Low";
       return "Medium";
     }
 
@@ -468,6 +837,13 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       const workloadCount = meta.workloadCount || 1;
       const conflicts = meta.conflicts || [];
       const signals = getSignalProfile(p, workloadCount);
+
+      // Scored candidate lists
+      const protoCandidates = scoreProtocolCandidates(p);
+      const archCandidates  = scoreArchCandidates(p);
+      const tierCandidates  = scoreTierCandidates(p);
+      const raidCandidates  = scoreRAIDCandidates(p);
+
       const drivers = [];
       const tradeoffs = [];
       const sensitivity = [];
@@ -477,8 +853,8 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       if (signals.performanceHeavy) drivers.push(`Performance demand is elevated at ${p.iops}/100 IOPS pressure, which favors enterprise block protocols and flash tiers.`);
       if (signals.capacityHeavy) drivers.push(`Capacity demand is high at ${p.capacity}/100, so usable capacity efficiency matters more than in a pure performance design.`);
       if (signals.concurrencyHeavy) drivers.push(`Concurrency is high at ${p.concurrency}/100, increasing the value of predictable latency and workload isolation.`);
-      if (signals.readBiased) drivers.push(`Read ratio is ${p.readRatio}%, which broadens the viable protocol and tier options compared with write-heavy OLTP-style traffic.`);
-      if (signals.mixedWorkload) drivers.push(`${workloadCount} workloads are being consolidated, so the result favors safer general-purpose patterns over a narrow single-workload optimum.`);
+      if (signals.readBiased) drivers.push(`Read ratio is ${p.readRatio}%, which broadens viable protocol and tier options compared with write-heavy OLTP-style traffic.`);
+      if (signals.mixedWorkload) drivers.push(`${workloadCount} workloads are consolidated, so the result favors safer general-purpose patterns over a narrow single-workload optimum.`);
       if (!drivers.length) drivers.push("The workload profile is balanced, so the engine defaults toward broadly compatible storage choices.");
 
       if (recs.protocols[0]?.name === "NVMe-oF") tradeoffs.push("You are trading simplicity for lower latency and higher throughput headroom.");
@@ -490,20 +866,32 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
       if (recs.raidRec === "raid10") tradeoffs.push("RAID 10 reduces write penalty and rebuild exposure, but gives up 50% raw capacity efficiency.");
       if (recs.raidRec === "raid6") tradeoffs.push("RAID 6 improves fault tolerance and usable capacity, but accepts a heavier write penalty and slower rebuild characteristics.");
 
-      if (recs.protocols[1]) alternatives.push(`${recs.protocols[1].name} is the main protocol runner-up if you want to rebalance toward ${recs.protocols[1].note.toLowerCase()}.`);
-      if (recs.archs[1]) alternatives.push(`${recs.archs[1].name} is the main architecture runner-up if your budget or capacity priorities increase.`);
-      if (recs.tiers[1]) alternatives.push(`${recs.tiers[1].name} remains viable if you want a cheaper media profile than ${recs.tiers[0]?.name}.`);
+      // Alternatives from scored runner-ups (Phase 2)
+      const protoRunnerup = protoCandidates[1];
+      const archRunnerup  = archCandidates[1];
+      const tierRunnerup  = tierCandidates[1];
+      const protoLeader   = protoCandidates[0];
+      const archLeader    = archCandidates[0];
+      if (protoRunnerup) {
+        const delta = protoLeader.score - protoRunnerup.score;
+        alternatives.push(`${protoRunnerup.name} scores ${protoRunnerup.score} vs ${protoLeader.score} (gap: ${delta}) — viable if you rebalance toward ${protoRunnerup.note?.toLowerCase() || "a different protocol priority"}.`);
+      }
+      if (archRunnerup) {
+        const delta = archLeader.score - archRunnerup.score;
+        alternatives.push(`${archRunnerup.name} scores ${archRunnerup.score} vs ${archLeader.score} (gap: ${delta}) — becomes more competitive if capacity or cost priorities shift.`);
+      }
+      if (tierRunnerup) alternatives.push(`${tierRunnerup.name} remains viable as a lower-cost media profile than ${tierCandidates[0]?.name}.`);
       if (!alternatives.length) alternatives.push("The current profile is concentrated enough that the engine does not expose a strong runner-up path yet.");
 
       if (recs.protocols[0]?.name === "NVMe-oF") sensitivity.push("If latency drops below 75 and IOPS demand softens, iSCSI or FC would become easier to justify operationally.");
-      if (recs.protocols[0]?.name === "Fibre Channel (FC)") sensitivity.push("If simplicity and existing Ethernet reuse matter more than deterministic latency, iSCSI becomes more attractive.");
+      if (recs.protocols[0]?.name === "Fibre Channel (FC)") sensitivity.push("If simplicity and Ethernet reuse matter more than deterministic latency, iSCSI becomes more attractive.");
       if (recs.archs[0]?.key === "afa") sensitivity.push("If capacity rises further without matching latency pressure, hybrid or HDD-oriented architectures should move up.");
       if (recs.archs[0]?.key !== "hdd") sensitivity.push("If capacity goes above 80 while IOPS falls below 35, the engine will pivot toward HDD-centric or object-oriented patterns.");
-      if (recs.raidRec === "raid10") sensitivity.push("If usable capacity pressure becomes more important than write latency, RAID 5 or RAID 6 should overtake RAID 10.");
+      if (recs.raidRec === "raid10") sensitivity.push("If usable capacity pressure matters more than write latency, RAID 5 or RAID 6 should overtake RAID 10.");
       if (!sensitivity.length) sensitivity.push("A modest change in workload pressure should keep the current recommendation stable.");
 
       return {
-        confidence: getConfidenceLabel(signals, conflicts),
+        confidence: scoredConfidence(protoCandidates, archCandidates, conflicts, workloadCount),
         signals,
         mergedInputs: { ...p, workloadCount, conflicts: conflicts.length },
         drivers,
@@ -511,6 +899,7 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
         alternatives,
         sensitivity,
         conflicts,
+        candidateScores: { protocols: protoCandidates, archs: archCandidates, tiers: tierCandidates, raid: raidCandidates },
       };
     }
 
@@ -552,17 +941,25 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
     }
 
     function mergeParams(wls) {
-      if (!wls.length) return { iops: 0, latency: 0, capacity: 0, readRatio: 50, concurrency: 0 };
+      if (!wls.length) return { iops: 0, latency: 0, capacity: 0, readRatio: 50, concurrency: 0, _mergeNotes: [] };
       const n = wls.length;
+      const rawIOPS = wls.reduce((s, w) => s + w.params.iops, 0) / n;
+      const rawCap  = n === 1 ? wls[0].params.capacity : wls.reduce((s, w) => s + w.params.capacity, 0) / n;
+      const rawConc = wls.reduce((s, w) => s + w.params.concurrency, 0) / n;
+      const maxLat  = Math.max(...wls.map(w => w.params.latency));
+      const mergeNotes = n === 1 ? [] : [
+        `IOPS: averaged across ${n} workloads (raw avg ${Math.round(rawIOPS)}) then scaled +${Math.round((n-1)*15)}% for co-tenancy pressure`,
+        `Latency: worst-case of all workloads (${maxLat}/100) to preserve tightest SLA`,
+        `Capacity: averaged (raw avg ${Math.round(rawCap)}) then scaled +${Math.round((n-1)*40)}% for additive demand`,
+        `Concurrency: averaged (raw avg ${Math.round(rawConc)}) then scaled +${Math.round((n-1)*10)}% for co-tenancy overhead`,
+      ];
       return {
-        iops:        Math.min(100, Math.round(wls.reduce((s, w) => s + w.params.iops, 0) / n * (1 + (n - 1) * 0.15))),
-        latency:     Math.max(...wls.map(w => w.params.latency)),
-        // Single workload: raw value. Multi: average scaled up per added workload (additive capacity demand).
-        capacity:    Math.min(100, n === 1
-                       ? wls[0].params.capacity
-                       : Math.round(wls.reduce((s, w) => s + w.params.capacity, 0) / n * (1 + (n - 1) * 0.4))),
+        iops:        Math.min(100, Math.round(rawIOPS * (1 + (n - 1) * 0.15))),
+        latency:     maxLat,
+        capacity:    Math.min(100, n === 1 ? wls[0].params.capacity : Math.round(rawCap * (1 + (n - 1) * 0.4))),
         readRatio:   Math.round(wls.reduce((s, w) => s + w.params.readRatio, 0) / n),
-        concurrency: Math.min(100, Math.round(wls.reduce((s, w) => s + w.params.concurrency, 0) / n * (1 + (n - 1) * 0.1))),
+        concurrency: Math.min(100, Math.round(rawConc * (1 + (n - 1) * 0.1))),
+        _mergeNotes: mergeNotes,
       };
     }
 
@@ -631,6 +1028,7 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
     function TabWorkloads({ workloads, setWorkloads }) {
       const [adding, setAdding] = useState(false);
+      const [showScoring, setShowScoring] = useState(false);
       const merged   = useMemo(() => mergeParams(workloads), [workloads]);
       const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
       const recs     = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
@@ -734,8 +1132,14 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
                 <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginTop: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
                     <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600 }}>Why This Recommendation</div>
-                    <div style={{ background: explain.confidence === "High" ? "#064e3b" : "#3f3f46", color: explain.confidence === "High" ? "#6ee7b7" : "#e4e4e7", borderRadius: 9999, padding: "3px 10px", fontSize: 11, fontWeight: 700 }}>
-                      Confidence: {explain.confidence}
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button onClick={() => setShowScoring(s => !s)}
+                        style={{ background: showScoring ? "#2563eb" : "#334155", border: `1px solid ${showScoring ? "#60a5fa" : "#475569"}`, borderRadius: 8, color: showScoring ? "#fff" : "#94a3b8", fontSize: 11, padding: "3px 10px", cursor: "pointer", fontWeight: 600 }}>
+                        {showScoring ? "Hide Scores" : "Show Scores"}
+                      </button>
+                      <div style={{ background: explain.confidence === "High" ? "#064e3b" : explain.confidence === "Low" ? "#7f1d1d" : "#3f3f46", color: explain.confidence === "High" ? "#6ee7b7" : explain.confidence === "Low" ? "#fca5a5" : "#e4e4e7", borderRadius: 9999, padding: "3px 10px", fontSize: 11, fontWeight: 700 }}>
+                        Confidence: {explain.confidence}
+                      </div>
                     </div>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -748,9 +1152,55 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
                       </div>
                     ))}
                   </div>
+                  {/* Phase 7: Scoring detail tables */}
+                  {showScoring && explain.candidateScores && (
+                    <div style={{ marginTop: 12, borderTop: "1px solid #334155", paddingTop: 12 }}>
+                      <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 10 }}>Candidate Scores</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                        {[["Protocols", explain.candidateScores.protocols, c => c.name],
+                          ["Architectures", explain.candidateScores.archs, c => c.name],
+                          ["Disk Tiers", explain.candidateScores.tiers, c => c.name],
+                          ["RAID Levels", explain.candidateScores.raid, c => c.name]].map(([title, candidates, getName]) => (
+                          <div key={title} style={{ background: "#0f172a", borderRadius: 10, padding: 12 }}>
+                            <div style={{ color: "#cbd5e1", fontSize: 12, fontWeight: 700, marginBottom: 8 }}>{title}</div>
+                            {candidates.map((c, i) => (
+                              <div key={i} style={{ marginBottom: 8 }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3 }}>
+                                  <span style={{ color: i === 0 ? "#f1f5f9" : "#64748b", fontSize: 11, fontWeight: i === 0 ? 700 : 400 }}>{getName(c)}</span>
+                                  <span style={{ color: i === 0 ? "#34d399" : "#475569", fontSize: 11, fontWeight: 700 }}>{c.score}</span>
+                                </div>
+                                <div style={{ width: "100%", height: 4, background: "#1e293b", borderRadius: 9999, overflow: "hidden" }}>
+                                  <div style={{ height: "100%", width: `${c.score}%`, background: i === 0 ? "#34d399" : "#334155", borderRadius: 9999 }} />
+                                </div>
+                                {i === 0 && c.pros?.length > 0 && (
+                                  <div style={{ color: "#4ade80", fontSize: 10, lineHeight: 1.4, marginTop: 3 }}>
+                                    {c.pros.slice(0, 2).map((pro, j) => <div key={j}>+ {pro}</div>)}
+                                  </div>
+                                )}
+                                {i === 0 && c.cons?.length > 0 && (
+                                  <div style={{ color: "#f87171", fontSize: 10, lineHeight: 1.4, marginTop: 2 }}>
+                                    {c.cons.slice(0, 1).map((con, j) => <div key={j}>− {con}</div>)}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {/* Phase 3: Merge scaling notes */}
                   <div style={{ marginTop: 12, color: "#64748b", fontSize: 11, lineHeight: 1.5 }}>
                     Merged profile: {explain.mergedInputs.workloadCount} workload{explain.mergedInputs.workloadCount > 1 ? "s" : ""} · IOPS {explain.mergedInputs.iops} · Latency {explain.mergedInputs.latency} · Capacity {explain.mergedInputs.capacity} · Read {explain.mergedInputs.readRatio}% · Concurrency {explain.mergedInputs.concurrency}
                   </div>
+                  {merged._mergeNotes?.length > 0 && (
+                    <div style={{ marginTop: 8, background: "#0f172a", borderRadius: 8, padding: 10 }}>
+                      <div style={{ color: "#64748b", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, fontWeight: 600, marginBottom: 6 }}>How Workloads Were Combined</div>
+                      {merged._mergeNotes.map((note, i) => (
+                        <div key={i} style={{ color: "#475569", fontSize: 11, lineHeight: 1.5 }}>→ {note}</div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -802,8 +1252,10 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
     // ── Tab: Risk & RAID ───────────────────────────────────────────────────────
 
     function TabRisk({ workloads }) {
-      const merged = useMemo(() => mergeParams(workloads), [workloads]);
-      const recs   = useMemo(() => getRecommendations(merged), [merged]);
+      const merged    = useMemo(() => mergeParams(workloads), [workloads]);
+      const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+      const recs      = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
+      const explain   = recs._explain;
       const [selRaid, setSelRaid] = useState(recs.raidRec);
       const [diskType, setDiskType] = useState(recs.tiers[0]?.diskKey || "ssd");
       const [capTB, setCapTB]       = useState(20);
@@ -919,6 +1371,46 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
                 <div key={i} style={{ color: "#cbd5e1", fontSize: 12, marginBottom: 6 }}>• {t}</div>
               ))}
             </div>
+            {/* Phase 4: Why This RAID — from shared explanation model */}
+            {workloads.length > 0 && explain?.candidateScores?.raid && (
+              <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+                <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 10 }}>Why {RAID_LEVELS.find(r => r.id === recs.raidRec)?.name} Is Recommended</div>
+                {(() => {
+                  const raidScores = explain.candidateScores.raid;
+                  const winner = raidScores[0];
+                  return (
+                    <>
+                      {raidScores.map((r, i) => (
+                        <div key={r.id} style={{ marginBottom: 8 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3 }}>
+                            <span style={{ color: i === 0 ? "#f1f5f9" : "#64748b", fontSize: 12, fontWeight: i === 0 ? 700 : 400 }}>
+                              {r.name}{r.id === recs.raidRec ? " ★" : ""}
+                            </span>
+                            <span style={{ color: i === 0 ? "#34d399" : "#475569", fontSize: 11, fontWeight: 700 }}>{r.score}/100</span>
+                          </div>
+                          <div style={{ width: "100%", height: 5, background: "#334155", borderRadius: 9999, overflow: "hidden" }}>
+                            <div style={{ height: "100%", width: `${r.score}%`, background: i === 0 ? "#34d399" : "#334155", borderRadius: 9999 }} />
+                          </div>
+                        </div>
+                      ))}
+                      {winner.pros?.length > 0 && (
+                        <div style={{ marginTop: 8, color: "#4ade80", fontSize: 11, lineHeight: 1.5 }}>
+                          {winner.pros.map((p, i) => <div key={i}>+ {p}</div>)}
+                        </div>
+                      )}
+                      {winner.cons?.length > 0 && (
+                        <div style={{ marginTop: 4, color: "#f87171", fontSize: 11, lineHeight: 1.5 }}>
+                          {winner.cons.map((c, i) => <div key={i}>− {c}</div>)}
+                        </div>
+                      )}
+                      <div style={{ marginTop: 8, color: "#64748b", fontSize: 11 }}>
+                        Score gap to runner-up: {raidScores[0].score - (raidScores[1]?.score || 0)} points
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
 
             {/* Capacity & Performance Calculator */}
             {(() => {
@@ -967,8 +1459,11 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
     // ── Tab: TCO ───────────────────────────────────────────────────────────────
 
     function TabTCO({ workloads }) {
-      const merged  = useMemo(() => mergeParams(workloads), [workloads]);
-      const archKey = useMemo(() => getArchKey(merged), [merged]);
+      const merged    = useMemo(() => mergeParams(workloads), [workloads]);
+      const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+      const recs      = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
+      const archKey   = useMemo(() => getArchKey(merged), [merged]);
+      const explain   = recs._explain;
       const [capTB, setCapTB] = useState(50);
       const [years, setYears] = useState(3);
       const powerCostPerKWh = 0.12;
@@ -1021,9 +1516,42 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
               </div>
             ))}
           </div>
+          {/* Phase 5: Why recommended may not be cheapest */}
+          {workloads.length > 0 && explain?.candidateScores?.archs && (() => {
+            const archScores = explain.candidateScores.archs;
+            const recArch = archScores.find(a => a.key === archKey);
+            const cheapest = tcoData.reduce((a, b) => a.total < b.total ? a : b);
+            const recTCO   = tcoData.find(t => t.key === archKey);
+            const showInsight = recTCO && cheapest.key !== archKey && recArch;
+            if (!showInsight) return null;
+            const savings = recTCO.total - cheapest.total;
+            const cheapArch = archScores.find(a => a.key === cheapest.key);
+            const scoreDelta = recArch.score - (cheapArch?.score || 0);
+            return (
+              <div style={{ background: "#1c2a1c", border: "1px solid #166534", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+                <div style={{ color: "#86efac", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 8 }}>Why the Recommended Option Is Not the Cheapest</div>
+                <div style={{ color: "#bbf7d0", fontSize: 12, lineHeight: 1.6, marginBottom: 8 }}>
+                  {recArch.name} costs <strong>${(savings / 1000).toFixed(0)}k more</strong> over {years} years than {cheapest.label}, but scores {scoreDelta} points higher for your workload profile.
+                </div>
+                {recArch.pros?.length > 0 && (
+                  <div style={{ color: "#4ade80", fontSize: 11, lineHeight: 1.5, marginBottom: 4 }}>
+                    {recArch.pros.slice(0, 2).map((p, i) => <div key={i}>+ {p}</div>)}
+                  </div>
+                )}
+                {cheapArch?.cons?.length > 0 && (
+                  <div style={{ color: "#f87171", fontSize: 11, lineHeight: 1.5 }}>
+                    {cheapArch.cons.slice(0, 1).map((c, i) => <div key={i}>− {cheapest.label}: {c}</div>)}
+                  </div>
+                )}
+                <div style={{ marginTop: 8, color: "#475569", fontSize: 11 }}>
+                  Workload score: {recArch.name} {recArch.score}/100 vs {cheapest.label} {cheapArch?.score ?? "–"}/100. TCO figures are estimates — actual quotes will vary.
+                </div>
+              </div>
+            );
+          })()}
           <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, fontSize: 12, color: "#64748b" }}>
-            <div style={{ color: "#94a3b8", fontWeight: 600, marginBottom: 4 }}>Assumptions</div>
-            CapEx based on street pricing estimates. Power at $0.12/kWh, ~5RU average footprint. Maintenance at 8–14% of CapEx/yr. Figures are indicative — actual quotes will vary by vendor, region, and discount level.
+            <div style={{ color: "#94a3b8", fontWeight: 600, marginBottom: 4 }}>Assumptions & Limitations</div>
+            CapEx based on street pricing estimates. Power at $0.12/kWh, ~5RU average footprint. Maintenance at 8–14% of CapEx/yr. Figures are indicative and vendor-agnostic — actual quotes will vary by vendor, region, and discount level. TCO does not include software licensing, migration, or training costs.
           </div>
         </div>
       );
@@ -1059,8 +1587,10 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
       const specA = PROTOCOL_SPECS[protoA];
       const specB = PROTOCOL_SPECS[protoB];
-      const merged = useMemo(() => mergeParams(workloads), [workloads]);
-      const recs = useMemo(() => getRecommendations(merged), [merged]);
+      const merged    = useMemo(() => mergeParams(workloads), [workloads]);
+      const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+      const recs      = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
+      const explain   = recs._explain;
 
       const protoKeys = [["iscsi","iSCSI"],["fc","Fibre Channel"],["nvmeof","NVMe-oF"]];
       const totalCost = (spec) => (spec.cost.nicCost + spec.cost.switchPortCost + spec.cost.cableCost) * portCount;
@@ -1218,6 +1748,43 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
               </div>
             </div>
           </div>
+
+          {/* Phase 5: Recommendation context from _explain */}
+          {workloads.length > 0 && explain?.candidateScores?.protocols && (() => {
+            const protoScores = explain.candidateScores.protocols;
+            const leader = protoScores[0];
+            const scoreA = protoScores.find(p => p.key === protoA);
+            const scoreB = protoScores.find(p => p.key === protoB);
+            const recKey = leader.key;
+            const neitherIsRec = recKey !== protoA && recKey !== protoB;
+            return (
+              <div style={{ background: "#1e293b", borderRadius: 12, padding: 16, marginBottom: 12 }}>
+                <div style={{ color: "#94a3b8", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, fontWeight: 600, marginBottom: 8 }}>Recommendation Context</div>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: neitherIsRec ? 8 : 0 }}>
+                  {[scoreA, scoreB].filter(Boolean).map(s => (
+                    <div key={s.key} style={{ flex: 1, minWidth: 160, background: "#0f172a", borderRadius: 8, padding: 10 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                        <span style={{ color: "#cbd5e1", fontSize: 12, fontWeight: 600 }}>{s.name}</span>
+                        <span style={{ color: s.key === recKey ? "#34d399" : "#94a3b8", fontSize: 12, fontWeight: 700 }}>
+                          {s.score}/100{s.key === recKey ? " ★" : ""}
+                        </span>
+                      </div>
+                      <div style={{ width: "100%", height: 4, background: "#334155", borderRadius: 9999, overflow: "hidden", marginBottom: 6 }}>
+                        <div style={{ height: "100%", width: `${s.score}%`, background: s.key === recKey ? "#34d399" : "#475569", borderRadius: 9999 }} />
+                      </div>
+                      {s.pros?.slice(0,1).map((p, i) => <div key={i} style={{ color: "#4ade80", fontSize: 10 }}>+ {p}</div>)}
+                      {s.cons?.slice(0,1).map((c, i) => <div key={i} style={{ color: "#f87171", fontSize: 10 }}>− {c}</div>)}
+                    </div>
+                  ))}
+                </div>
+                {neitherIsRec && (
+                  <div style={{ color: "#fcd34d", fontSize: 11, lineHeight: 1.5 }}>
+                    ⚠ Your workload profile recommends <strong>{leader.name}</strong> (score {leader.score}/100) — neither protocol currently selected matches the top recommendation.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Best For / Limitations */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -1424,8 +1991,10 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
     }
 
     function TabImplementation({ workloads }) {
-      const merged = useMemo(() => mergeParams(workloads), [workloads]);
-      const recs   = useMemo(() => getRecommendations(merged), [merged]);
+      const merged    = useMemo(() => mergeParams(workloads), [workloads]);
+      const conflicts = useMemo(() => getConflicts(workloads), [workloads]);
+      const recs      = useMemo(() => getRecommendations(merged, { workloadCount: workloads.length, conflicts }), [merged, workloads.length, conflicts]);
+      const explain   = recs._explain;
       const defaultProto = recs.protocols.some(p => p.name.toLowerCase().includes("nvme")) ? "nvmeof"
         : recs.protocols.some(p => p.name.toLowerCase().includes("fibre")) ? "fc" : "iscsi";
       const [proto, setProto] = useState(defaultProto);
@@ -1897,6 +2466,33 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
 
       return (
         <div>
+          {/* Phase 6: Recommendation banner — links implementation path to engine */}
+          {workloads.length > 0 && explain?.candidateScores?.protocols && (() => {
+            const recProto = explain.candidateScores.protocols[0];
+            const recProtoKey = recProto.key === "nvmeof" ? "nvmeof" : recProto.key === "fc" ? "fc" : recProto.key === "iscsi" ? "iscsi" : null;
+            const isAligned = recProtoKey === proto;
+            return (
+              <div style={{ background: isAligned ? "#1c2a1c" : "#1c1a2a", border: `1px solid ${isAligned ? "#166534" : "#4c1d95"}`, borderRadius: 12, padding: 12, marginBottom: 12, fontSize: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div style={{ color: isAligned ? "#86efac" : "#c4b5fd", fontWeight: 700 }}>
+                    {isAligned ? "✓ Aligned with recommendation:" : "⚠ Recommendation suggests:"} <strong>{recProto.name}</strong> (score {recProto.score}/100)
+                  </div>
+                  {!isAligned && recProtoKey && (
+                    <button onClick={() => setProto(recProtoKey)}
+                      style={{ background: "#4c1d95", border: "1px solid #7c3aed", borderRadius: 8, color: "#c4b5fd", fontSize: 11, padding: "3px 10px", cursor: "pointer", fontWeight: 600 }}>
+                      Switch to {recProto.name}
+                    </button>
+                  )}
+                </div>
+                {recProto.pros?.length > 0 && (
+                  <div style={{ color: isAligned ? "#4ade80" : "#a78bfa", fontSize: 11, marginTop: 4 }}>
+                    {recProto.pros.slice(0, 1).map((p, i) => <span key={i}>+ {p}</span>)}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Protocol selector */}
           <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
             {[["iscsi","iSCSI"],["fc","Fibre Channel (FC)"],["nvmeof","NVMe-oF"]].map(([k, label]) => (
@@ -2198,7 +2794,7 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
               <span style={{ fontSize: 28 }}>🗃️</span>
               <div>
                 <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Enterprise Storage Visualizer <span style={{ color: "#60a5fa", fontSize: 13, fontWeight: 400 }}>v2</span></h1>
-                <p style={{ margin: 0, color: "#94a3b8", fontSize: 12 }}>Multi-workload · Vendor mapping · Risk analysis · TCO</p>
+                <p style={{ margin: 0, color: "#94a3b8", fontSize: 12 }}>Multi-workload · Scored recommendations · Risk analysis · TCO · Vendor-agnostic</p>
               </div>
             </div>
           </div>
@@ -2220,6 +2816,15 @@ function(a,b,c){if(!Vd(b))throw Error(n(200));return Wd(null,a,b,!1,c)};Q.unmoun
             {tab === 3 && <TabTCO            workloads={workloads} />}
             {tab === 4 && <TabImplementation workloads={workloads} />}
             {tab === 5 && <TabProtocolCompare workloads={workloads} />}
+
+            {/* Phase 8: Global assumptions and limitations footer */}
+            <div style={{ marginTop: 32, borderTop: "1px solid #1e293b", paddingTop: 16, color: "#475569", fontSize: 11, lineHeight: 1.7 }}>
+              <span style={{ color: "#64748b", fontWeight: 600 }}>Assumptions & Limitations — </span>
+              Recommendations are workload-driven and vendor-agnostic. Scores and candidate rankings are produced by a browser-side heuristic model and reflect relative fit, not absolute performance guarantees.
+              TCO figures use street-price estimates and do not include software licensing, migration, or support contracts.
+              RAID rebuild times and IOPS figures are theoretical aggregates — actual results depend on firmware, workload mix, and array controller behavior.
+              Validate all outputs against your specific environment and vendor documentation before making purchasing or design decisions.
+            </div>
           </div>
         </div>
       );
